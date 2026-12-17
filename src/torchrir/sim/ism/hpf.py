@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Iterator
+
 import numpy as np
 import torch
 from torch import Tensor
 
 from ...config import RIRHighPassConfig
+
+
+# Limit SciPy's float64 intermediates without splitting the time axis.
+_MAX_FILTER_SAMPLES = 1 << 20
 
 
 def _design_hpf_sos(fs: float, config: RIRHighPassConfig) -> np.ndarray:
@@ -30,6 +37,39 @@ def _design_hpf_sos(fs: float, config: RIRHighPassConfig) -> np.ndarray:
         output="sos",
         ftype=config.filter_family,
     )
+
+
+def _filter_batches(
+    shape: torch.Size, lengths: Tensor | None
+) -> Iterator[tuple[slice | list[int] | int, int]]:
+    """Group equal finite horizons and cap the samples in a filter call."""
+    width = shape[-1]
+    if lengths is None:
+        count = shape[:-1].numel()
+        step = max(1, _MAX_FILTER_SAMPLES // width)
+        for start in range(0, count, step):
+            yield slice(start, start + step), width
+        return
+
+    if lengths.shape != shape[:-1]:
+        raise ValueError("zero_phase_lengths must match the RIR leading dimensions")
+    groups: dict[int, list[int]] = defaultdict(list)
+    for row, length in enumerate(lengths.detach().cpu().long().flatten().tolist()):
+        if not 1 <= length <= width:
+            raise ValueError("zero_phase_lengths must lie within the RIR sample axis")
+        groups[length].append(row)
+
+    for length, rows in groups.items():
+        if len(rows) == 1:
+            yield rows[0], length
+            continue
+        step = max(1, _MAX_FILTER_SAMPLES // length)
+        for start in range(0, len(rows), step):
+            stop = min(start + step, len(rows))
+            if rows[stop - 1] - rows[start] == stop - start - 1:
+                yield slice(rows[start], rows[stop - 1] + 1), length
+            else:
+                yield rows[start:stop], length
 
 
 def apply_rir_hpf(
@@ -59,41 +99,25 @@ def apply_rir_hpf(
         ) from exc
 
     sos = _design_hpf_sos(fs, config)
-    rir_np = rir.detach().cpu().to(torch.float64).numpy()
-    if config.phase == "causal":
-        filtered = sosfilt(sos, rir_np, axis=-1)
-    else:
-        try:
-            if zero_phase_lengths is None:
-                filtered = sosfiltfilt(sos, rir_np, axis=-1)
-            else:
-                lengths_np = zero_phase_lengths.detach().cpu().to(torch.int64).numpy()
-                if lengths_np.shape != rir_np.shape[:-1]:
-                    raise ValueError(
-                        "zero_phase_lengths must match the RIR leading dimensions"
-                    )
-                if np.any(lengths_np < 1) or np.any(lengths_np > rir_np.shape[-1]):
-                    raise ValueError(
-                        "zero_phase_lengths must lie within the RIR sample axis"
-                    )
-                filtered = np.zeros_like(rir_np)
-                flat_input = rir_np.reshape(-1, rir_np.shape[-1])
-                flat_output = filtered.reshape(-1, filtered.shape[-1])
-                for index, length in enumerate(lengths_np.reshape(-1)):
-                    prefix_length = int(length)
-                    flat_output[index, :prefix_length] = sosfiltfilt(
-                        sos,
-                        flat_input[index, :prefix_length],
-                    )
-        except ValueError as exc:
-            if "padlen" not in str(exc):
-                raise
-            raise ValueError(
-                "RIR sample count is too short for zero-phase high-pass filtering; "
-                "increase nsample/tmax, select causal phase, or disable high_pass"
-            ) from exc
+    causal = config.phase == "causal"
+    filter_rows = sosfilt if causal else sosfiltfilt
+    lengths = None if causal else zero_phase_lengths
+    samples = rir.detach().cpu()
+    if samples.dtype != torch.float32:
+        samples = samples.double()
+    flat = samples.numpy().reshape(-1, rir.shape[-1])
+    filtered = np.zeros(flat.shape, dtype=flat.dtype)
+    try:
+        for rows, length in _filter_batches(rir.shape, lengths):
+            block = flat[rows, :length].astype(np.float64, copy=False)
+            filtered[rows, :length] = filter_rows(sos, block, axis=-1)
+    except ValueError as exc:
+        if causal or "padlen" not in str(exc):
+            raise
+        raise ValueError(
+            "RIR sample count is too short for zero-phase high-pass filtering; "
+            "increase nsample/tmax, select causal phase, or disable high_pass"
+        ) from exc
     return torch.as_tensor(
-        np.ascontiguousarray(filtered),
-        device=rir.device,
-        dtype=rir.dtype,
+        filtered.reshape(rir.shape), device=rir.device, dtype=rir.dtype
     )

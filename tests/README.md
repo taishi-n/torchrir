@@ -49,6 +49,8 @@ correctness for simulation or convolution kernels.
 - `test_diffuse_hpf.py` checks extreme/subnormal handoff RMS, sample-index
   overflow handling, representability failures, seeded prefixes that end
   inside a crossfade or a noise block, and both high-pass filter phases.
+  Filter tests cover bounded batches and
+  noncontiguous rows with different natural horizons.
 - `test_signal.py` compares FFT and dynamic convolution with direct NumPy
   convolution using fixed random seeds. Gradient checks cover uneven
   observation-time chunks, FFT-size changes, and tail-only frames. Manual

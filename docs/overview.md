@@ -353,9 +353,12 @@ The default `phase="zero_phase"` performs pyroomacoustics-compatible
 forward-backward filtering. For every source/microphone pair without a diffuse
 tail, TorchRIR filters only through the natural ISM horizon
 `min(nsample, ceil(max_arrival_sample) + (frac_delay_length - 1) // 2 + 2)` and
-zero-fills the remaining requested samples. A diffuse tail uses the complete
-requested horizon. Zero-phase filtering can pre-ring and needs enough samples
-for padding. Explicit `phase="causal"` uses a zero initial state, filters the
+zero-fills the remaining requested samples. Rows with equal horizons can be
+filtered together without changing the endpoint padding. Filtering batches
+are split across rows to limit SciPy working memory. Each row keeps its full
+filtering interval. A diffuse tail uses the complete requested horizon.
+Zero-phase filtering can pre-ring and needs enough samples for padding.
+Explicit `phase="causal"` uses a zero initial state, filters the
 complete requested RIR, and is prefix invariant. `filter_family` accepts `bessel`,
 `butter`, `cheby1`, `cheby2`, or `ellip`. `cheby1` and `ellip` require positive
 `passband_ripple_db`; `cheby2` and `ellip` require positive
