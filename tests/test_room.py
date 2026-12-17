@@ -150,17 +150,22 @@ def test_2d_per_entity_angles_are_unambiguous_and_canonical() -> None:
     )
 
 
-def test_shared_orientation_is_expanded_to_each_entity() -> None:
-    mics = MicrophoneArray.from_positions(
-        [[1.0, 1.0], [2.0, 1.0], [3.0, 1.0]],
-        orientation=[0.0, 2.0],
-        directivity="cardioid",
+@pytest.mark.parametrize("entity", [Source, MicrophoneArray])
+def test_orientation_has_one_row_or_one_per_entity(
+    entity: type[Source] | type[MicrophoneArray],
+) -> None:
+    positions = [[1.0, 1.0], [2.0, 1.0], [3.0, 1.0]]
+    array = entity.from_positions(
+        positions, orientation=[0.0, 2.0], directivity="cardioid"
     )
-    assert mics.orientation is not None
+    assert array.orientation is not None
     torch.testing.assert_close(
-        mics.orientation,
-        torch.tensor([[0.0, 1.0]]).expand(3, -1),
+        array.orientation, torch.tensor([[0.0, 1.0]]).expand(3, -1)
     )
+    with pytest.raises(ValueError, match="one row or 3 rows"):
+        entity.from_positions(
+            positions, directivity="cardioid", orientation=[[1.0, 0.0]] * 2
+        )
 
 
 def test_entity_rejects_ambiguous_flat_per_entity_angles() -> None:

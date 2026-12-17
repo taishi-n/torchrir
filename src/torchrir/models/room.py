@@ -166,23 +166,7 @@ class Source:
     directivity: str = "omni"
 
     def __post_init__(self) -> None:
-        pos = _normalize_entity_positions(self.positions, name="source")
-        object.__setattr__(self, "positions", pos)
-        ori = _normalize_entity_orientation(
-            self.orientation,
-            n_entities=pos.shape[0],
-            dim=pos.shape[1],
-            name="source",
-            device=pos.device,
-            dtype=pos.dtype,
-        )
-        if ori is not None:
-            object.__setattr__(self, "orientation", ori)
-        directivity = canonicalize_directivity(self.directivity, endpoint="source")
-        if directivity != "omni" and ori is None:
-            raise ValueError("source orientation is required for non-omni directivity")
-        object.__setattr__(self, "directivity", directivity)
-        self._validate_internal()
+        _initialize_entity(self, name="source")
 
     def replace(self, **kwargs) -> "Source":
         """Return a new Source with updated fields."""
@@ -209,18 +193,9 @@ class Source:
         dtype: Optional[torch.dtype] = None,
     ) -> "Source":
         """Convert positions/orientation to tensors and build a Source."""
-        pos = as_float_tensor(
-            positions, device=device, dtype=dtype, name="source positions"
+        pos, ori = _prepare_entity_inputs(
+            positions, orientation, device=device, dtype=dtype, name="source"
         )
-        ori = None
-        if orientation is not None:
-            ori = _prepare_orientation_input(
-                orientation,
-                positions=pos,
-                device=device,
-                dtype=dtype,
-                name="source orientation",
-            )
         return cls(positions=pos, orientation=ori, directivity=directivity)
 
 
@@ -242,28 +217,7 @@ class MicrophoneArray:
     directivity: str = "omni"
 
     def __post_init__(self) -> None:
-        pos = _normalize_entity_positions(self.positions, name="mic")
-        object.__setattr__(self, "positions", pos)
-        ori = _normalize_entity_orientation(
-            self.orientation,
-            n_entities=pos.shape[0],
-            dim=pos.shape[1],
-            name="mic",
-            device=pos.device,
-            dtype=pos.dtype,
-        )
-        if ori is not None:
-            object.__setattr__(self, "orientation", ori)
-        directivity = canonicalize_directivity(
-            self.directivity,
-            endpoint="microphone",
-        )
-        if directivity != "omni" and ori is None:
-            raise ValueError(
-                "microphone orientation is required for non-omni directivity"
-            )
-        object.__setattr__(self, "directivity", directivity)
-        self._validate_internal()
+        _initialize_entity(self, name="microphone")
 
     def replace(self, **kwargs) -> "MicrophoneArray":
         """Return a new MicrophoneArray with updated fields."""
@@ -290,19 +244,48 @@ class MicrophoneArray:
         dtype: Optional[torch.dtype] = None,
     ) -> "MicrophoneArray":
         """Convert positions/orientation to tensors and build a MicrophoneArray."""
-        pos = as_float_tensor(
-            positions, device=device, dtype=dtype, name="microphone positions"
+        pos, ori = _prepare_entity_inputs(
+            positions, orientation, device=device, dtype=dtype, name="microphone"
         )
-        ori = None
-        if orientation is not None:
-            ori = _prepare_orientation_input(
-                orientation,
-                positions=pos,
-                device=device,
-                dtype=dtype,
-                name="microphone orientation",
-            )
         return cls(positions=pos, orientation=ori, directivity=directivity)
+
+
+def _prepare_entity_inputs(
+    positions: Sequence[Sequence[float]] | Tensor,
+    orientation: float | Sequence[float] | Sequence[Sequence[float]] | Tensor | None,
+    *,
+    device: torch.device | str | None,
+    dtype: torch.dtype | None,
+    name: str,
+) -> tuple[Tensor, Tensor | None]:
+    pos = as_float_tensor(
+        positions, device=device, dtype=dtype, name=f"{name} positions"
+    )
+    if orientation is None:
+        return pos, None
+    # Explicit tensors keep their precision and device unless the caller overrides them.
+    if not torch.is_tensor(orientation):
+        device, dtype = pos.device, pos.dtype
+    return pos, as_float_tensor(
+        orientation, device=device, dtype=dtype, name=f"{name} orientation"
+    )
+
+
+def _initialize_entity(entity: Source | MicrophoneArray, *, name: str) -> None:
+    pos = _normalize_entity_positions(entity.positions, name=name)
+    ori = _normalize_entity_orientation(
+        entity.orientation,
+        n_entities=pos.shape[0],
+        dim=pos.shape[1],
+        name=name,
+        device=pos.device,
+        dtype=pos.dtype,
+    )
+    directivity = canonicalize_directivity(entity.directivity, endpoint=name)
+    object.__setattr__(entity, "positions", pos)
+    object.__setattr__(entity, "orientation", ori)
+    object.__setattr__(entity, "directivity", directivity)
+    entity._validate_internal()
 
 
 def _normalize_entity_positions(positions: Tensor, *, name: str) -> Tensor:
@@ -426,29 +409,6 @@ def _normalize_entity_orientation(
             f"{name} orientation must resolve to shape ({n_entities}, {dim})"
         )
     return canonical
-
-
-def _prepare_orientation_input(
-    orientation: float | Sequence[float] | Sequence[Sequence[float]] | Tensor,
-    *,
-    positions: Tensor,
-    device: Optional[torch.device | str],
-    dtype: Optional[torch.dtype],
-    name: str,
-) -> Tensor:
-    if torch.is_tensor(orientation):
-        return as_float_tensor(
-            orientation,
-            device=device,
-            dtype=dtype,
-            name=name,
-        )
-    return as_float_tensor(
-        orientation,
-        device=positions.device,
-        dtype=positions.dtype,
-        name=name,
-    )
 
 
 def _positive_real(value: object, *, name: str) -> float:

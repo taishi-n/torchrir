@@ -29,21 +29,6 @@ _INTEGER_DTYPES = frozenset(
 )
 
 
-def _finite_real(
-    value: object,
-    *,
-    name: str,
-    positive: bool = False,
-    non_negative: bool = False,
-) -> float:
-    return normalize_finite_real(
-        value,
-        name=name,
-        positive=positive,
-        non_negative=non_negative,
-    )
-
-
 def _validate_positive_int64(value: object, *, name: str) -> int:
     normalized = normalize_integer(value, name=name, minimum=1)
     if normalized > _INT64_MAX:
@@ -90,7 +75,9 @@ class RIRHighPassConfig:
         object.__setattr__(
             self,
             "cutoff_hz",
-            _finite_real(self.cutoff_hz, name="high-pass cutoff_hz", positive=True),
+            normalize_finite_real(
+                self.cutoff_hz, name="high-pass cutoff_hz", positive=True
+            ),
         )
         object.__setattr__(
             self,
@@ -100,7 +87,7 @@ class RIRHighPassConfig:
         object.__setattr__(
             self,
             "passband_ripple_db",
-            _finite_real(
+            normalize_finite_real(
                 self.passband_ripple_db,
                 name="high-pass passband_ripple_db",
                 non_negative=True,
@@ -109,7 +96,7 @@ class RIRHighPassConfig:
         object.__setattr__(
             self,
             "stopband_attenuation_db",
-            _finite_real(
+            normalize_finite_real(
                 self.stopband_attenuation_db,
                 name="high-pass stopband_attenuation_db",
                 non_negative=True,
@@ -193,64 +180,15 @@ class SimulationConfig:
     high_pass: RIRHighPassConfig | None = None
 
     def __post_init__(self) -> None:
-        self._normalize_nb_img()
-        self._validate()
-
-    def _normalize_nb_img(self) -> None:
-        if self.nb_img is None:
-            return
-        if torch.is_tensor(self.nb_img):
-            values = self.nb_img
-            if values.layout != torch.strided or values.is_nested:
-                raise TypeError("nb_img Tensor must use strided layout")
-            if values.device.type == "meta":
-                raise ValueError("nb_img Tensor must be materialized")
-            if values.ndim != 1 or values.numel() == 0:
-                raise ValueError("nb_img must be a non-empty one-dimensional sequence")
-            if values.dtype == torch.bool:
-                raise TypeError("nb_img must contain integers, not booleans")
-            if values.dtype not in _INTEGER_DTYPES:
-                raise TypeError("nb_img Tensor must have an integer dtype")
-            normalized = tuple(int(value) for value in values.detach().cpu().tolist())
-        elif isinstance(self.nb_img, tuple):
-            if not self.nb_img:
-                raise ValueError("nb_img must be a non-empty one-dimensional sequence")
-            if any(isinstance(value, bool) for value in self.nb_img):
-                raise TypeError("nb_img must contain integers, not booleans")
-            try:
-                normalized = tuple(
-                    normalize_integer(value, name="nb_img value", minimum=0)
-                    for value in self.nb_img
-                )
-            except TypeError as exc:
-                raise TypeError("nb_img must contain integers") from exc
-            except ValueError as exc:
-                raise ValueError("nb_img must contain non-negative integers") from exc
-        else:
-            raise TypeError("nb_img must be a Tensor or tuple of integers")
-        if any(value < 0 or value > _INT64_MAX for value in normalized):
-            raise ValueError(
-                "nb_img must contain values in the non-negative int64 range"
-            )
-        object.__setattr__(self, "nb_img", normalized)
-
-    def _validate(self) -> None:
-        if (self.max_order is None) == (self.nb_img is None):
-            raise ValueError("exactly one of max_order or nb_img must be provided")
-        if self.max_order is not None:
-            object.__setattr__(
-                self,
-                "max_order",
-                normalize_integer(self.max_order, name="max_order", minimum=0),
-            )
-
+        if self.nb_img is not None:
+            object.__setattr__(self, "nb_img", _normalize_image_limits(self.nb_img))
         if (self.tmax is None) == (self.nsample is None):
             raise ValueError("exactly one of tmax or nsample must be provided")
         if self.tmax is not None:
             object.__setattr__(
                 self,
                 "tmax",
-                _finite_real(self.tmax, name="tmax", positive=True),
+                normalize_finite_real(self.tmax, name="tmax", positive=True),
             )
         if self.nsample is not None:
             object.__setattr__(
@@ -259,34 +197,7 @@ class SimulationConfig:
                 _validate_positive_int64(self.nsample, name="nsample"),
             )
 
-        if self.tdiff is not None:
-            object.__setattr__(
-                self,
-                "tdiff",
-                _finite_real(self.tdiff, name="tdiff", positive=True),
-            )
-        if self.tdiff is not None and self.tmax is not None and self.tdiff >= self.tmax:
-            raise ValueError("tdiff must be smaller than tmax")
-        object.__setattr__(
-            self,
-            "min_source_mic_distance",
-            _finite_real(
-                self.min_source_mic_distance,
-                name="min_source_mic_distance",
-                positive=True,
-            ),
-        )
-        if self.seed is not None:
-            object.__setattr__(
-                self,
-                "seed",
-                normalize_integer(
-                    self.seed,
-                    name="seed",
-                    minimum=0,
-                    maximum=_INT64_MAX,
-                ),
-            )
+        _validate_simulation_options(self)
         if self.dtype is not None:
             _validate_supported_dtype(self.dtype)
         if self.device is not None and not isinstance(
@@ -300,38 +211,13 @@ class SimulationConfig:
                 raise ValueError("device must be non-empty")
             if normalized_device != "auto":
                 try:
-                    torch.device(normalized_device)
+                    parsed = torch.device(normalized_device)
                 except (RuntimeError, ValueError) as exc:
                     raise ValueError(f"invalid device: {self.device}") from exc
-            if normalized_device != "auto":
-                _validate_supported_device(torch.device(normalized_device))
+                _validate_supported_device(parsed)
             object.__setattr__(self, "device", normalized_device)
         elif isinstance(self.device, torch.device):
             _validate_supported_device(self.device)
-        frac_delay_length = normalize_integer(
-            self.frac_delay_length,
-            name="frac_delay_length",
-        )
-        if frac_delay_length <= 0 or frac_delay_length % 2 == 0:
-            raise ValueError("frac_delay_length must be a positive odd integer")
-        object.__setattr__(self, "frac_delay_length", frac_delay_length)
-        for name in (
-            "sinc_lut_granularity",
-            "image_chunk_size",
-            "accumulate_chunk_size",
-        ):
-            object.__setattr__(
-                self,
-                name,
-                normalize_integer(getattr(self, name), name=name, minimum=1),
-            )
-        for name in ("use_lut", "use_compile"):
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(f"{name} must be a bool")
-        if self.high_pass is not None and not isinstance(
-            self.high_pass, RIRHighPassConfig
-        ):
-            raise TypeError("high_pass must be RIRHighPassConfig or None")
 
     def replace(self, **kwargs: object) -> "SimulationConfig":
         """Return a validated configuration with selected fields replaced."""
@@ -366,41 +252,20 @@ class ResolvedSimulationConfig:
     high_pass: RIRHighPassConfig | None
 
     def __post_init__(self) -> None:
-        fs = _finite_real(self.fs, name="fs", positive=True)
+        fs = normalize_finite_real(self.fs, name="fs", positive=True)
         object.__setattr__(self, "fs", fs)
 
-        if (self.max_order is None) == (self.nb_img is None):
-            raise ValueError("exactly one of max_order or nb_img must be resolved")
-        if self.max_order is not None:
-            object.__setattr__(
-                self,
-                "max_order",
-                normalize_integer(self.max_order, name="max_order", minimum=0),
-            )
         if self.nb_img is not None:
             if not isinstance(self.nb_img, tuple) or len(self.nb_img) not in (2, 3):
                 raise ValueError("nb_img must be a 2D or 3D tuple")
-            try:
-                normalized_nb_img = tuple(
-                    normalize_integer(value, name="nb_img value", minimum=0)
-                    for value in self.nb_img
-                )
-            except TypeError as exc:
-                raise TypeError("nb_img must contain integers") from exc
-            except ValueError as exc:
-                raise ValueError("nb_img must contain non-negative integers") from exc
-            if any(value > _INT64_MAX for value in normalized_nb_img):
-                raise ValueError(
-                    "nb_img must contain values in the non-negative int64 range"
-                )
-            object.__setattr__(self, "nb_img", normalized_nb_img)
+            object.__setattr__(self, "nb_img", _normalize_image_limits(self.nb_img))
 
         object.__setattr__(
             self,
             "nsample",
             _validate_positive_int64(self.nsample, name="nsample"),
         )
-        tmax = _finite_real(self.tmax, name="tmax", positive=True)
+        tmax = normalize_finite_real(self.tmax, name="tmax", positive=True)
         expected_tmax = self.nsample / fs
         if not math.isfinite(expected_tmax) or expected_tmax <= 0.0:
             raise ValueError("nsample / fs must be positive and finite")
@@ -413,12 +278,7 @@ class ResolvedSimulationConfig:
             raise ValueError("tmax must equal nsample / fs in a resolved config")
         object.__setattr__(self, "tmax", tmax)
 
-        if self.tdiff is not None:
-            tdiff = _finite_real(self.tdiff, name="tdiff", positive=True)
-            if tdiff >= tmax:
-                raise ValueError("tdiff must be smaller than tmax")
-            object.__setattr__(self, "tdiff", tdiff)
-
+        _validate_simulation_options(self)
         if not isinstance(self.device, torch.device):
             raise TypeError("device must be a resolved torch.device")
         _validate_supported_device(self.device)
@@ -426,53 +286,113 @@ class ResolvedSimulationConfig:
         if self.device.type == "mps" and self.dtype == torch.float64:
             raise ValueError("MPS does not support float64")
 
-        object.__setattr__(
-            self,
-            "min_source_mic_distance",
-            _finite_real(
-                self.min_source_mic_distance,
-                name="min_source_mic_distance",
-                positive=True,
-            ),
-        )
-        if self.seed is not None:
-            object.__setattr__(
-                self,
-                "seed",
-                normalize_integer(
-                    self.seed,
-                    name="seed",
-                    minimum=0,
-                    maximum=_INT64_MAX,
-                ),
-            )
-        for name in ("use_lut", "use_compile"):
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(f"{name} must be a bool")
-        frac_delay_length = normalize_integer(
-            self.frac_delay_length,
-            name="frac_delay_length",
-        )
-        if frac_delay_length <= 0 or frac_delay_length % 2 == 0:
-            raise ValueError("frac_delay_length must be a positive odd integer")
-        object.__setattr__(self, "frac_delay_length", frac_delay_length)
-        for name in (
-            "sinc_lut_granularity",
-            "image_chunk_size",
-            "accumulate_chunk_size",
-        ):
-            object.__setattr__(
-                self,
-                name,
-                normalize_integer(getattr(self, name), name=name, minimum=1),
-            )
-        if self.high_pass is not None and not isinstance(
-            self.high_pass,
-            RIRHighPassConfig,
-        ):
-            raise TypeError("high_pass must be RIRHighPassConfig or None")
         if self.high_pass is not None and self.high_pass.cutoff_hz >= fs / 2:
             raise ValueError("high-pass cutoff_hz must be smaller than fs/2")
+
+
+def _normalize_image_limits(values: Tensor | tuple[int, ...]) -> tuple[int, ...]:
+    if torch.is_tensor(values):
+        if values.layout != torch.strided or values.is_nested:
+            raise TypeError("nb_img Tensor must use strided layout")
+        if values.device.type == "meta":
+            raise ValueError("nb_img Tensor must be materialized")
+        if values.ndim != 1 or values.numel() == 0:
+            raise ValueError("nb_img must be a non-empty one-dimensional sequence")
+        if values.dtype == torch.bool:
+            raise TypeError("nb_img must contain integers, not booleans")
+        if values.dtype not in _INTEGER_DTYPES:
+            raise TypeError("nb_img Tensor must have an integer dtype")
+        normalized = tuple(int(value) for value in values.detach().cpu().tolist())
+    elif isinstance(values, tuple):
+        if not values:
+            raise ValueError("nb_img must be a non-empty one-dimensional sequence")
+        try:
+            normalized = tuple(
+                normalize_integer(value, name="nb_img value", minimum=0)
+                for value in values
+            )
+        except TypeError as exc:
+            raise TypeError(
+                "nb_img must contain integers, not booleans or floats"
+            ) from exc
+        except ValueError as exc:
+            raise ValueError("nb_img must contain non-negative integers") from exc
+    else:
+        raise TypeError("nb_img must be a Tensor or tuple of integers")
+    if any(value < 0 or value > _INT64_MAX for value in normalized):
+        raise ValueError("nb_img must contain values in the non-negative int64 range")
+    return normalized
+
+
+def _validate_simulation_options(
+    config: SimulationConfig | ResolvedSimulationConfig,
+) -> None:
+    """Normalize the options that have the same constraints before and after resolution."""
+    if (config.max_order is None) == (config.nb_img is None):
+        raise ValueError("exactly one of max_order or nb_img must be provided")
+    if config.max_order is not None:
+        object.__setattr__(
+            config,
+            "max_order",
+            normalize_integer(config.max_order, name="max_order", minimum=0),
+        )
+
+    if config.tdiff is not None:
+        object.__setattr__(
+            config,
+            "tdiff",
+            normalize_finite_real(config.tdiff, name="tdiff", positive=True),
+        )
+    if (
+        config.tdiff is not None
+        and config.tmax is not None
+        and config.tdiff >= config.tmax
+    ):
+        raise ValueError("tdiff must be smaller than tmax")
+    object.__setattr__(
+        config,
+        "min_source_mic_distance",
+        normalize_finite_real(
+            config.min_source_mic_distance,
+            name="min_source_mic_distance",
+            positive=True,
+        ),
+    )
+    if config.seed is not None:
+        object.__setattr__(
+            config,
+            "seed",
+            normalize_integer(
+                config.seed,
+                name="seed",
+                minimum=0,
+                maximum=_INT64_MAX,
+            ),
+        )
+    frac_delay_length = normalize_integer(
+        config.frac_delay_length,
+        name="frac_delay_length",
+    )
+    if frac_delay_length <= 0 or frac_delay_length % 2 == 0:
+        raise ValueError("frac_delay_length must be a positive odd integer")
+    object.__setattr__(config, "frac_delay_length", frac_delay_length)
+    for name in (
+        "sinc_lut_granularity",
+        "image_chunk_size",
+        "accumulate_chunk_size",
+    ):
+        object.__setattr__(
+            config,
+            name,
+            normalize_integer(getattr(config, name), name=name, minimum=1),
+        )
+    for name in ("use_lut", "use_compile"):
+        if not isinstance(getattr(config, name), bool):
+            raise TypeError(f"{name} must be a bool")
+    if config.high_pass is not None and not isinstance(
+        config.high_pass, RIRHighPassConfig
+    ):
+        raise TypeError("high_pass must be RIRHighPassConfig or None")
 
 
 def _resolve_simulation_config(
@@ -484,7 +404,7 @@ def _resolve_simulation_config(
 ) -> ResolvedSimulationConfig:
     """Resolve one request exactly once before entering an ISM kernel."""
 
-    resolved_fs = _finite_real(fs, name="fs", positive=True)
+    resolved_fs = normalize_finite_real(fs, name="fs", positive=True)
     if room_dimension not in (2, 3):
         raise ValueError("room_dimension must be 2 or 3")
     if config.nb_img is not None and len(config.nb_img) != room_dimension:

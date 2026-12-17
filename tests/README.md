@@ -29,6 +29,9 @@ correctness for simulation or convolution kernels.
 
 ## Test layers
 
+- `test_config.py` exercises both requested and resolved settings, including
+  the shared distance, seed, filter and chunk limits. `test_room.py` covers
+  canonical positions and orientations for sources and microphones.
 - `test_numerical_ism.py` checks image enumeration, mirror geometry, asymmetric
   reflection gains, directivity reflection parity, and fractional-delay
   accumulation against small direct formulas. It also exercises finite

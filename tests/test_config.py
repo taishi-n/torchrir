@@ -365,6 +365,12 @@ def test_resolved_config_records_effective_runtime_values() -> None:
         ({"nsample": 0, "tmax": 0.0}, "nsample"),
         ({"tdiff": 1.0}, "smaller than tmax"),
         ({"use_lut": 1}, "use_lut"),
+        ({"min_source_mic_distance": 0.0}, "min_source_mic_distance"),
+        ({"seed": 2**63}, "seed"),
+        ({"frac_delay_length": 2}, "positive odd"),
+        ({"image_chunk_size": 0}, "image_chunk_size"),
+        ({"accumulate_chunk_size": 0}, "accumulate_chunk_size"),
+        ({"high_pass": object()}, "high_pass"),
     ],
 )
 def test_resolved_config_cannot_be_replaced_with_invalid_metadata(
