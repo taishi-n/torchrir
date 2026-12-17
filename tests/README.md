@@ -181,6 +181,11 @@ CPU tests run on Linux Python 3.11.4/3.12/3.13 and macOS Python 3.13; only Linux
 3.11.4 collects branch-inclusive coverage with the 75% threshold. The workflow
 sets `UV_PYTHON` to 3.11.4 by default and overrides it from each CPU matrix entry
 so the development `.python-version` cannot select a different interpreter.
+The five jobs that require CPython 3.11.4 use `ubuntu-24.04`. The
+[setup-python manifest](https://github.com/actions/python-versions/blob/main/versions-manifest.json)
+lists an x64 build for Ubuntu 24.04. Check the exact Python patch and runner
+pair before changing these jobs. The Linux 3.12 and 3.13 jobs use
+`ubuntu-latest`.
 Before pytest, the environment's actual Python version must match the requested
 major/minor, and the patch when specified.
 Each test job retains JUnit reports and explicit skip reasons;
@@ -317,7 +322,8 @@ DOCKERFILE
 act_args=(
   workflow_dispatch -W .github/workflows/ci.yml
   --container-architecture linux/amd64
-  -P ubuntu-latest=torchrir-act:local --pull=false
+  -P ubuntu-24.04=torchrir-act:local -P ubuntu-latest=torchrir-act:local
+  --pull=false
   --container-options '-v torchrir-act-uv-cache:/tmp/setup-uv-cache'
   --container-daemon-socket -
   --artifact-server-path /tmp/torchrir-act-artifacts
@@ -325,13 +331,17 @@ act_args=(
 for job in quality docs comparison distribution; do
   act "${act_args[@]}" -j "$job" || exit 1
 done
-for python_version in 3.11.4 3.12 3.13; do
+act "${act_args[@]}" -j test \
+  --matrix os:ubuntu-24.04 --matrix python:3.11.4 || exit 1
+for python_version in 3.12 3.13; do
   act "${act_args[@]}" -j test \
     --matrix os:ubuntu-latest --matrix python:"$python_version" || exit 1
 done
 ```
 
-The architecture matches the Linux GitHub runners, including on Apple Silicon.
+Both local runner labels use the same Ubuntu 24.04 image. This exercises the
+workflow on Linux amd64, including on Apple Silicon. GitHub may use a newer
+Ubuntu release for `ubuntu-latest`.
 Invoke jobs and matrix entries separately to limit Docker memory and disk usage;
 act's `--concurrent-jobs 1` does not serialize entries within a matrix job.
 The artifact server keeps report/distribution uploads local; no GitHub or PyPI

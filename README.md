@@ -73,7 +73,9 @@ For detailed notes and equations, see
 
 - [The main CI workflow](.github/workflows/ci.yml) runs Linux CPU tests for
   Python 3.11.4, 3.12, and 3.13, numerical reference comparisons, formatting and
-  type checks, documentation builds, and package checks.
+  type checks, documentation builds, and package checks. Jobs that exercise
+  the minimum Python version use Ubuntu 24.04, which provides a compatible
+  Python 3.11.4 build through `actions/setup-python`.
 - There is no dedicated CUDA or MPS workflow. Device parity and accelerator
   autograd tests remain available for manual execution on suitable hardware;
   passing CPU CI does not establish accelerator correctness.

@@ -31,6 +31,7 @@ permissions:
   contents: read
 
 env:
+  # setup-python publishes CPython 3.11.4 for Ubuntu 24.04 x64.
   UV_PYTHON: "3.11.4"
 
 concurrency:
@@ -40,7 +41,7 @@ concurrency:
 jobs:
   docs:
     name: Documentation (minimal dependencies)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +64,7 @@ jobs:
 
   quality:
     name: Lint, types, and workflows
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +95,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-latest, python: "3.11.4", coverage: true}
+          - {os: ubuntu-24.04, python: "3.11.4", coverage: true}
           - {os: ubuntu-latest, python: "3.12", coverage: false}
           - {os: ubuntu-latest, python: "3.13", coverage: false}
           - {os: macos-latest, python: "3.13", coverage: false}
@@ -147,7 +148,7 @@ jobs:
 
   comparison:
     name: Pinned CPU reference comparisons
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -173,7 +174,7 @@ jobs:
 
   distribution:
     name: Build and installed-wheel validation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
