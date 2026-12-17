@@ -255,7 +255,8 @@ no-replace primitive, so an entry that races into a previously absent name is
 never overwritten.
 
 Replacing an existing target records its previous tree in a deterministic
-sibling transaction directory. A fsynced schema-versioned manifest records the
+sibling transaction directory. Initialization workspaces use the prefix
+`.<target>.torchrir-transaction.init.`. A fsynced schema-versioned manifest records the
 device/inode identities of the staged and previous trees plus the
 `initialized`, `backed_up`, or `published` phase. A normal publication failure
 attempts immediate identity-checked rollback. If an atomic rename completed but
@@ -394,12 +395,13 @@ and `source_margin` are copied to tuples. Later mutation of lists supplied by a
 caller cannot change an existing build request.
 
 The builder acquires `.<target>.torchrir-build.lock` before recovery and the
-initial `overwrite` check. While holding it, the builder removes only
-marker-owned stale `.<target>.torchrir-build.*` workspaces, writes the complete
-output below a new managed sibling workspace, and invokes the shared
-publication transaction only after every scene succeeds. Thus two builds for
-the same target do not duplicate expensive generation; the final commit still
-uses the nested publication lock and repeats its target/create-only checks. See
+initial `overwrite` check. Cleanup excludes this persistent lock file and
+removes only empty or marker-owned stale `.<target>.torchrir-build.*` workspaces.
+The builder writes all output to a new managed sibling workspace and invokes
+the shared publication transaction only after every scene succeeds. This
+prevents concurrent builds for the same target from duplicating expensive
+generation. The final commit acquires the nested publication lock and repeats
+its target and create-only checks. See
 [Shared archive, concurrency, and recovery contract](#shared-archive-concurrency-and-recovery-contract)
 for the exact lock and rollback scope.
 

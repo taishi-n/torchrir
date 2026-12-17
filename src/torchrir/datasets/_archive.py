@@ -299,6 +299,7 @@ def cleanup_stale_temporary_directories(
     parent: Path,
     prefix: str,
     marker_content: str = _TEMPORARY_MARKER,
+    active_lock: Path | None = None,
 ) -> None:
     """Remove only owned or empty stale workspaces matching ``prefix``."""
 
@@ -306,7 +307,11 @@ def cleanup_stale_temporary_directories(
     if not parent.is_dir():
         return
     try:
-        candidates = [path for path in parent.iterdir() if path.name.startswith(prefix)]
+        candidates = [
+            path
+            for path in parent.iterdir()
+            if path.name.startswith(prefix) and path != active_lock
+        ]
     except OSError as exc:
         logger.warning(
             "Could not inspect stale torchrir workspaces in %s: %s", parent, exc
@@ -390,18 +395,15 @@ def recover_staged_publication(target: Path) -> None:
     if not target.parent.is_dir():
         return
     transaction = target.parent / f".{target.name}.torchrir-transaction"
-    initialization_prefixes = _transaction_initialization_prefixes(transaction)
+    prefix = _transaction_initialization_prefix(transaction)
     try:
-        entries = tuple(target.parent.iterdir())
+        has_initialization = any(
+            entry.name.startswith(prefix) for entry in target.parent.iterdir()
+        )
     except OSError as exc:
         raise RuntimeError(
             f"could not inspect dataset publication state: {target.parent}"
         ) from exc
-    has_initialization = any(
-        entry.name.startswith(prefix)
-        for entry in entries
-        for prefix in initialization_prefixes
-    )
     if not _path_exists(transaction) and not has_initialization:
         return
     lock_path = target.parent / f".{target.name}.torchrir-publish.lock"
@@ -599,7 +601,7 @@ def _initialize_transaction(
 ) -> None:
     initialization = _create_temporary_directory(
         parent=transaction.parent,
-        prefix=f"{transaction.name}.init.",
+        prefix=_transaction_initialization_prefix(transaction),
         marker_content=_TRANSACTION_MARKER,
     )
     try:
@@ -791,17 +793,15 @@ def _is_transaction_manifest_temporary_name(name: str) -> bool:
 
 
 def _cleanup_transaction_initializations(transaction: Path) -> None:
-    for prefix in _transaction_initialization_prefixes(transaction):
-        cleanup_stale_temporary_directories(
-            parent=transaction.parent,
-            prefix=prefix,
-            marker_content=_TRANSACTION_MARKER,
-        )
+    cleanup_stale_temporary_directories(
+        parent=transaction.parent,
+        prefix=_transaction_initialization_prefix(transaction),
+        marker_content=_TRANSACTION_MARKER,
+    )
 
 
-def _transaction_initialization_prefixes(transaction: Path) -> tuple[str, ...]:
-    # The second spelling cleans workspaces left by the pre-hardening code.
-    return (f"{transaction.name}.init.", f".{transaction.name}.init.")
+def _transaction_initialization_prefix(transaction: Path) -> str:
+    return f"{transaction.name}.init."
 
 
 def _write_transaction_manifest(

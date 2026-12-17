@@ -196,7 +196,7 @@ descriptions and their related acoustic datasets are documented in
     retained backup.
   - Dynamic builds for one target acquire a separate build lock before recovery,
     target checks, stale owned-build-workspace cleanup, or scene generation.
-    They are therefore serialized for the complete expensive build. Publication
+    The active build lock is excluded from stale workspace inspection. Publication
     still uses its narrower nested target lock for the final transaction.
 - `torchrir.datasets.build_dynamic_cmu_arctic(DynamicCmuArcticBuildConfig(...))`
   - Builds oobss-compatible scene folders with `mixture.wav`, `source_XX.wav`, `metadata.json`, and `source_info.json`.

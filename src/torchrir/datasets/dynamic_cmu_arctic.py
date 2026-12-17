@@ -519,6 +519,7 @@ def build_dynamic_cmu_arctic(
         cleanup_stale_temporary_directories(
             parent=dataset_root.parent,
             prefix=workspace_prefix,
+            active_lock=build_lock,
         )
         with managed_temporary_directory(
             parent=dataset_root.parent,

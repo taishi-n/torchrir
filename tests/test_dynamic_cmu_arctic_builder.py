@@ -705,12 +705,14 @@ def test_build_layout_annotation_lines_format() -> None:
 
 
 def test_builder_restores_existing_dataset_after_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     dataset_root = tmp_path / "out_ds"
     dataset_root.mkdir()
     marker = dataset_root / "keep.txt"
     marker.write_text("original", encoding="utf-8")
+    foreign = tmp_path / ".out_ds.torchrir-build.unowned"
+    foreign.write_text("keep", encoding="utf-8")
     stale_workspace = tmp_path / ".out_ds.torchrir-build.stale"
     stale_workspace.mkdir()
     (stale_workspace / "owner").write_text(
@@ -743,6 +745,14 @@ def test_builder_restores_existing_dataset_after_failure(
         )
 
     assert marker.read_text(encoding="utf-8") == "original"
+    assert foreign.read_text(encoding="utf-8") == "keep"
+    warnings = [
+        record
+        for record in caplog.records
+        if record.name == archive_utils.__name__ and record.levelname == "WARNING"
+    ]
+    assert len(warnings) == 1
+    assert str(foreign) in warnings[0].getMessage()
     assert not [
         path for path in tmp_path.glob(".out_ds.torchrir-build.*") if path.is_dir()
     ]
