@@ -57,7 +57,8 @@ correctness for simulation or convolution kernels.
   CUDA/MPS tests compare outputs and gradients for both dynamic conventions.
 - `test_signal_work_budget.py` bounds the total transformed samples for
   static/emission/observation convolution. The budgets require source reduction
-  before inverse FFT and observation-time overlap-save, including nonuniform
+  before inverse FFT, reuse of a shared dry signal spectrum, and grouping by
+  rounded FFT size for both time references, including nonuniform
   intervals and frames in the reverberation tail. Independent direct sums and
   gradients verify numerical behavior. These are deterministic operation-volume
   checks, not machine-dependent latency thresholds or bitwise comparisons of

@@ -149,12 +149,15 @@ through the complete convolution tail, whose length is
 
 Static and dynamic convolution sum source spectra before the inverse FFT,
 reducing inverse-transform work and output buffers to the microphone axis.
+When several sources share one dry signal, the forward FFT of each dry
+segment is computed once and broadcast in the frequency domain.
 Emission-time convolution uses segment overlap-add. Observation-time
 convolution uses overlap-save: each output interval includes `rir_length - 1`
 input-history samples, pads outside the dry signal with zeros, and discards
-the first `rir_length - 1` circular-convolution samples. Adjacent frames with
-the same required power-of-two FFT length are processed in batches of up to
-eight; a longer interval does not enlarge unrelated frames' transforms.
+the first `rir_length - 1` circular-convolution samples. Both conventions
+batch up to eight adjacent frames with the same required power-of-two FFT
+length. Each frame uses the next power of two covering its interval length
+plus `rir_length - 1`.
 
 These changes preserve the stated time-reference formulas and autograd, with
 small floating-point roundoff differences caused by transform lengths and

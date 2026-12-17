@@ -21,34 +21,18 @@ def _fft_work_dtype(dtype: torch.dtype) -> torch.dtype:
     return dtype
 
 
-def _fft_convolve_sources(signal: Tensor, rirs: Tensor) -> Tensor:
-    """Convolve ``(sources, samples)`` with ``(sources, mics, taps)``."""
+def _fft_convolve_sources(signal: Tensor, rirs: Tensor, *, fft_length: int) -> Tensor:
+    """Return a complete FFT block in the work dtype, optionally batched.
 
-    return _fft_convolve_sources_work(signal, rirs).to(dtype=signal.dtype)
-
-
-def _fft_convolve_sources_work(signal: Tensor, rirs: Tensor) -> Tensor:
-    """Convolve sources and retain the backend-safe accumulation dtype."""
-
-    output_length = int(signal.shape[-1] + rirs.shape[-1] - 1)
-    fft_length = 1 << (output_length - 1).bit_length()
+    Transform (..., sources, samples) and (..., sources, mics, taps).
+    A shared dry signal keeps its singleton source axis until multiplication.
+    """
     work_dtype = _fft_work_dtype(signal.dtype)
-    signal_spectrum = torch.fft.rfft(
-        signal.to(dtype=work_dtype),
-        n=fft_length,
-        dim=-1,
-    )
-    rir_spectrum = torch.fft.rfft(
-        rirs.to(dtype=work_dtype),
-        n=fft_length,
-        dim=-1,
-    )
-    convolution = torch.fft.irfft(
-        (signal_spectrum[:, None, :] * rir_spectrum).sum(dim=0),
-        n=fft_length,
-        dim=-1,
-    )[..., :output_length]
-    return convolution
+    dry = torch.fft.rfft(signal.to(dtype=work_dtype), n=fft_length, dim=-1)
+    filters = torch.fft.rfft(rirs.to(dtype=work_dtype), n=fft_length, dim=-1)
+    spectra = dry.unsqueeze(-2) * filters
+    mixed = spectra.squeeze(-3) if spectra.shape[-3] == 1 else spectra.sum(dim=-3)
+    return torch.fft.irfft(mixed, n=fft_length, dim=-1)
 
 
 def _ensure_signal(signal: Tensor) -> Tensor:

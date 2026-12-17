@@ -1,7 +1,7 @@
 """Deterministic FFT work bounds, independent of machine speed."""
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 import torch
@@ -47,6 +47,43 @@ def test_static_fft_work_scales_inverse_with_microphones(
     fft_length = 1 << (samples + taps - 2).bit_length()
     assert fft_work["rfft"] <= (sources + sources * microphones) * fft_length
     assert fft_work["irfft"] <= microphones * fft_length
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("reference", ["emission", "observation"])
+def test_dynamic_broadcast_uses_one_input_fft_per_interval(
+    fft_work: dict[str, int], reference: Literal["emission", "observation"]
+) -> None:
+    sources, microphones, taps = 3, 2, 1024
+    starts = list(range(8))
+    signal = torch.linspace(0, 1, 1033, dtype=torch.float64, requires_grad=True)
+    rirs = torch.zeros(len(starts), sources, microphones, taps, dtype=signal.dtype)
+    rirs[..., 0] = 1
+    out = DynamicConvolver(time_reference=reference)(
+        signal, rirs, schedule=FrameSchedule.from_samples(starts)
+    )
+    # Seven 1-sample intervals, then one long interval (including the tail
+    # in observation mode). The final FFT must not inflate the earlier seven.
+    volume = 7 * 1024 + 4096
+    assert fft_work["rfft"] <= (1 + sources * microphones) * volume
+    assert fft_work["irfft"] <= microphones * volume
+    torch.testing.assert_close(
+        out[:, : len(signal)], sources * signal.expand(microphones, -1)
+    )
+    torch.testing.assert_close(
+        out[:, len(signal) :], torch.zeros_like(out[:, len(signal) :])
+    )
+    (grad,) = torch.autograd.grad(out.square().sum(), signal)
+    torch.testing.assert_close(grad, 2 * microphones * sources**2 * signal)
+
+
+@pytest.mark.unit
+def test_static_broadcast_uses_one_input_fft(fft_work: dict[str, int]) -> None:
+    signal = torch.ones(1, 31)
+    rirs = torch.ones(3, 2, 7)
+    result = convolve_rir(signal, rirs)
+    assert fft_work["rfft"] <= (1 + 3 * 2) * 64
+    torch.testing.assert_close(result[:, 6:31], torch.full((2, 25), 21.0))
 
 
 @pytest.mark.unit

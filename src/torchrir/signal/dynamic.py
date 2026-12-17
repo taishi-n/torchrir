@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -14,6 +15,7 @@ from ..models.scene import _validate_dynamic_time_reference
 from .internal import (
     _ensure_dynamic_rirs,
     _ensure_signal,
+    _fft_convolve_sources,
     _fft_work_dtype,
     _validate_convolution_dtypes,
 )
@@ -125,10 +127,7 @@ class DynamicConvolver:
 
         signal_tensor = _ensure_signal(signal)
         rirs_tensor = _ensure_dynamic_rirs(rirs_tensor, signal_tensor)
-        signal_tensor, rirs_tensor = _validate_dynamic_inputs(
-            signal_tensor,
-            rirs_tensor,
-        )
+        _validate_dynamic_inputs(signal_tensor, rirs_tensor)
         starts = _validate_schedule_for_convolution(
             schedule,
             frame_count=int(rirs_tensor.shape[0]),
@@ -137,103 +136,61 @@ class DynamicConvolver:
             time_reference=self.time_reference,
         )
 
-        if self.time_reference == "emission":
-            return _convolve_emission(signal_tensor, rirs_tensor, starts=starts)
-        return _convolve_observation(signal_tensor, rirs_tensor, starts=starts)
+        return _convolve_frames(
+            signal_tensor,
+            rirs_tensor,
+            starts=starts,
+            time_reference=self.time_reference,
+        )
 
 
-def _convolve_emission(signal: Tensor, rirs: Tensor, *, starts: Tensor) -> Tensor:
-    """Select RIR frames from emitted input samples."""
-
-    n_samples = int(signal.shape[1])
-    _, n_src, n_mic, rir_len = rirs.shape
-    boundaries = torch.cat(
-        [starts, torch.tensor([n_samples], dtype=torch.int64, device="cpu")]
-    )
-    lengths = boundaries[1:] - boundaries[:-1]
-
-    return _convolve_emission_batched(
-        signal,
-        rirs,
-        boundaries=boundaries,
-        lengths=lengths,
-    )
-
-
-def _convolve_observation(signal: Tensor, rirs: Tensor, *, starts: Tensor) -> Tensor:
-    """Select output-time RIR frames using batched overlap-save."""
-
-    n_samples = int(signal.shape[1])
-    _, n_src, n_mic, rir_len = rirs.shape
+def _convolve_frames(
+    signal: Tensor, rirs: Tensor, *, starts: Tensor, time_reference: TimeReference
+) -> Tensor:
+    """Use overlap-add at emission time and overlap-save at observation time."""
+    dry_sources, n_samples = signal.shape
+    _, _, n_mic, rir_len = rirs.shape
     out_len = n_samples + rir_len - 1
-    boundaries = [*starts.tolist(), out_len]
-    work_dtype = _fft_work_dtype(signal.dtype)
+    emission = time_reference == "emission"
+    boundaries = [*starts.tolist(), n_samples if emission else out_len]
+    history = 0 if emission else rir_len - 1
     out = torch.zeros(
-        (n_mic, out_len),
-        dtype=work_dtype,
-        device=signal.device,
+        (n_mic, out_len), dtype=_fft_work_dtype(signal.dtype), device=signal.device
     )
+    for first, stop, fft_len in _frame_batches(boundaries, rir_len=rir_len):
+        segments = out.new_zeros((stop - first, dry_sources, fft_len))
+        for j, i in enumerate(range(first, stop)):
+            base = boundaries[i] - history
+            start = max(0, base)
+            end = min(n_samples, boundaries[i + 1])
+            segments[j, :, start - base : end - base] = signal[:, start:end]
 
-    for chunk_start, chunk_end, fft_len in _observation_chunk_ranges(
-        boundaries, rir_len=rir_len, max_frames=8
-    ):
-        segments = torch.zeros(
-            (chunk_end - chunk_start, n_src, fft_len),
-            dtype=work_dtype,
-            device=signal.device,
-        )
-        for chunk_index, frame_index in enumerate(range(chunk_start, chunk_end)):
-            input_base = boundaries[frame_index] - rir_len + 1
-            input_start = max(0, input_base)
-            input_end = min(n_samples, boundaries[frame_index + 1])
-            local_start = input_start - input_base
-            segments[
-                chunk_index, :, local_start : local_start + input_end - input_start
-            ] = signal[:, input_start:input_end]
-
-        segment_spectrum = torch.fft.rfft(segments, n=fft_len, dim=-1)
-        rir_spectrum = torch.fft.rfft(
-            rirs[chunk_start:chunk_end].to(dtype=work_dtype), n=fft_len, dim=-1
-        )
-        convolution = torch.fft.irfft(
-            (segment_spectrum[:, :, None, :] * rir_spectrum).sum(dim=1),
-            n=fft_len,
-            dim=-1,
-        )
-        # Circular aliasing is confined to the first rir_len - 1 samples.
-        for chunk_index, frame_index in enumerate(range(chunk_start, chunk_end)):
-            output_start = boundaries[frame_index]
-            output_end = boundaries[frame_index + 1]
-            out[:, output_start:output_end] = convolution[
-                chunk_index, :, rir_len - 1 : rir_len - 1 + output_end - output_start
-            ]
+        blocks = _fft_convolve_sources(segments, rirs[first:stop], fft_length=fft_len)
+        for j, i in enumerate(range(first, stop)):
+            start, end = boundaries[i], boundaries[i + 1]
+            if emission:
+                # Every dry interval emits its own full tail.
+                end += rir_len - 1
+                out[:, start:end] += blocks[j, :, : end - start]
+            else:
+                # Discard the prefix subject to circular aliasing.
+                out[:, start:end] = blocks[j, :, history : history + end - start]
     return out.to(dtype=signal.dtype)
 
 
-def _observation_chunk_ranges(
-    boundaries: list[int], *, rir_len: int, max_frames: int
-) -> list[tuple[int, int, int]]:
-    """Batch adjacent frames of equal FFT length without padding inflation."""
-    ranges: list[tuple[int, int, int]] = []
-    frame_count = len(boundaries) - 1
-    chunk_start = 0
-    while chunk_start < frame_count:
-        window_length = (
-            rir_len - 1 + boundaries[chunk_start + 1] - boundaries[chunk_start]
-        )
-        fft_length = 1 << (window_length - 1).bit_length()
-        chunk_end = chunk_start + 1
-        limit = min(chunk_start + max_frames, frame_count)
-        while chunk_end < limit:
-            next_length = (
-                rir_len - 1 + boundaries[chunk_end + 1] - boundaries[chunk_end]
-            )
-            if 1 << (next_length - 1).bit_length() != fft_length:
-                break
-            chunk_end += 1
-        ranges.append((chunk_start, chunk_end, fft_length))
-        chunk_start = chunk_end
-    return ranges
+def _frame_batches(
+    boundaries: list[int], *, rir_len: int, max_frames: int = 8
+) -> Iterator[tuple[int, int, int]]:
+    """Group adjacent intervals requiring the same power-of-two FFT size."""
+    first = 0
+    fft_length = 0
+    for i, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
+        required = 1 << (end - start + rir_len - 2).bit_length()
+        if i > first and (required != fft_length or i - first == max_frames):
+            yield first, i, fft_length
+            first = i
+        fft_length = required
+    yield first, len(boundaries) - 1, fft_length
 
 
 def _validate_schedule_for_convolution(
@@ -265,7 +222,7 @@ def _validate_schedule_for_convolution(
     return starts
 
 
-def _validate_dynamic_inputs(signal: Tensor, rirs: Tensor) -> tuple[Tensor, Tensor]:
+def _validate_dynamic_inputs(signal: Tensor, rirs: Tensor) -> None:
     if signal.numel() == 0 or signal.shape[-1] == 0:
         raise ValueError("signal must contain at least one sample")
     if rirs.shape[0] == 0 or rirs.shape[-1] == 0:
@@ -278,103 +235,5 @@ def _validate_dynamic_inputs(signal: Tensor, rirs: Tensor) -> tuple[Tensor, Tens
     if signal.dtype != rirs.dtype:
         raise ValueError("signal and rirs must use the same dtype")
     n_src = int(rirs.shape[1])
-    if signal.shape[0] == 1 and n_src > 1:
-        signal = signal.expand(n_src, -1)
-    elif signal.shape[0] != n_src:
+    if signal.shape[0] not in (1, n_src):
         raise ValueError(f"signal has {signal.shape[0]} sources but rirs has {n_src}")
-    return signal, rirs
-
-
-def _convolve_emission_batched(
-    signal: Tensor,
-    rirs: Tensor,
-    *,
-    boundaries: Tensor,
-    lengths: Tensor,
-    chunk_size: int = 8,
-) -> Tensor:
-    """GPU-friendly batched emission-time convolution using FFT."""
-
-    n_samples = int(signal.shape[1])
-    _, n_src, n_mic, rir_len = rirs.shape
-    work_dtype = _fft_work_dtype(signal.dtype)
-    out = torch.zeros(
-        (n_mic, n_samples + rir_len - 1),
-        dtype=work_dtype,
-        device=signal.device,
-    )
-
-    for chunk_start, chunk_end in _emission_chunk_ranges(
-        lengths,
-        rir_len=rir_len,
-        max_frames=chunk_size,
-    ):
-        chunk_lengths = lengths[chunk_start:chunk_end]
-        max_len = int(chunk_lengths.max().item())
-        segments = torch.zeros(
-            (chunk_end - chunk_start, n_src, max_len),
-            dtype=work_dtype,
-            device=signal.device,
-        )
-        for chunk_index, frame_index in enumerate(range(chunk_start, chunk_end)):
-            start = int(boundaries[frame_index].item())
-            end = int(boundaries[frame_index + 1].item())
-            segments[chunk_index, :, : end - start] = signal[:, start:end]
-
-        convolution_len = max_len + rir_len - 1
-        fft_len = 1 << (convolution_len - 1).bit_length()
-        segment_spectrum = torch.fft.rfft(segments, n=fft_len, dim=-1)
-        rir_spectrum = torch.fft.rfft(
-            rirs[chunk_start:chunk_end].to(dtype=work_dtype),
-            n=fft_len,
-            dim=-1,
-        )
-        source_sum = torch.fft.irfft(
-            (segment_spectrum[:, :, None, :] * rir_spectrum).sum(dim=1),
-            n=fft_len,
-            dim=-1,
-        )[..., :convolution_len]
-
-        for chunk_index, frame_index in enumerate(range(chunk_start, chunk_end)):
-            segment_len = int(chunk_lengths[chunk_index].item())
-            start = int(boundaries[frame_index].item())
-            selected_len = segment_len + rir_len - 1
-            out[:, start : start + selected_len] += source_sum[
-                chunk_index,
-                :,
-                :selected_len,
-            ]
-    return out.to(dtype=signal.dtype)
-
-
-def _emission_chunk_ranges(
-    lengths: Tensor,
-    *,
-    rir_len: int,
-    max_frames: int,
-) -> list[tuple[int, int]]:
-    """Group adjacent frames while bounding padding waste to twofold."""
-
-    ranges: list[tuple[int, int]] = []
-    chunk_start = 0
-    frame_count = int(lengths.numel())
-    while chunk_start < frame_count:
-        chunk_end = chunk_start
-        length_sum = 0
-        maximum_length = 0
-        limit = min(chunk_start + max_frames, frame_count)
-        while chunk_end < limit:
-            frame_length = int(lengths[chunk_end].item())
-            next_count = chunk_end - chunk_start + 1
-            next_sum = length_sum + frame_length
-            next_maximum = max(maximum_length, frame_length)
-            padded = next_count * (next_maximum + rir_len - 1)
-            useful = next_sum + next_count * (rir_len - 1)
-            if next_count > 1 and padded > 2 * useful:
-                break
-            length_sum = next_sum
-            maximum_length = next_maximum
-            chunk_end += 1
-        ranges.append((chunk_start, chunk_end))
-        chunk_start = chunk_end
-    return ranges
