@@ -381,6 +381,9 @@ The uniform display clock uses one frame per retained record by default, or
 `ceil(stop_sample / fs * fps)` frames for an explicit positive FPS. The effective
 FPS is adjusted to preserve duration. Frame titles show display time and use
 the latest active trajectory record, including for nonuniform schedules.
+Rendering and encoding use the same validated timeline. Stationary sources and
+microphones retain their markers and labels. Only moving points in the selected
+view need trajectory lines.
 MP4 uses fractional FPS; GIF rounds cumulative boundaries to 10 ms, with at
 most 5 ms total error, and rejects sub-10 ms frame intervals.
 

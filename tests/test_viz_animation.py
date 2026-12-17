@@ -101,32 +101,76 @@ def test_render_scene_animation(
     ],
 )
 def test_animation_uses_sample_schedule_and_output_clock(starts, step, expected):
-    from torchrir.viz.animation import _build_scene_animation
+    from torchrir.viz.animation import _animation_timeline, _build_scene_animation
 
     trajectory = torch.tensor([[[float(i), 1.0]] for i in range(4)])
-    fig, animation, fps = _build_scene_animation(
+    timeline = _animation_timeline(FrameSchedule.from_samples(starts), 8, 8, step, 4.0)
+    fig, animation = _build_scene_animation(
         room=[5.0, 4.0],
         sources=trajectory[0],
         mics=[[3.0, 2.0]],
         src_traj=trajectory,
         mic_traj=None,
-        step=step,
-        fps=4.0,
-        schedule=FrameSchedule.from_samples(starts),
-        fs=8,
-        stop_sample=8,
+        timeline=timeline,
         plot_2d=True,
         plot_3d=False,
         annotate_sources=True,
     )
     try:
-        assert fps == 4.0
+        assert timeline.fps == 4.0
         for index, source_index in enumerate(expected):
             animation._draw_next_frame(index, blit=False)
             assert fig.axes[0].get_title() == f"t = {index / 4:.2f} s"
             assert fig.axes[0].collections[0].get_offsets().tolist() == [
                 [source_index, 1.0]
             ]
+    finally:
+        plt.close(fig)
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_animation_draws_moving_trails_and_keeps_stationary_labels(dimension):
+    from torchrir.viz.animation import _animation_timeline, _build_scene_animation
+
+    sources = torch.tensor(
+        [
+            [[1.0, 2.0, 1.0], [1.0, 1.0, 1.0]],
+            [[1.0, 2.0, 1.0], [2.0, 1.0, 2.0]],
+        ]
+    )
+    microphones = torch.tensor([[[3.0, 2.0, 1.0]], [[3.0, 2.0, 2.0]]])
+    timeline = _animation_timeline(FrameSchedule.from_samples([0, 1]), 2, 2, 1, None)
+    fig, animation = _build_scene_animation(
+        room=[4.0, 3.0, 3.0],
+        sources=sources[0],
+        mics=microphones[0],
+        src_traj=sources,
+        mic_traj=microphones,
+        timeline=timeline,
+        plot_2d=dimension == 2,
+        plot_3d=dimension == 3,
+        annotate_sources=True,
+    )
+    try:
+        animation._draw_next_frame(0, blit=False)
+        animation._draw_next_frame(1, blit=False)
+        ax = fig.axes[0]
+        assert [label.get_text() for label in ax.texts] == ["S0", "S1"]
+        if dimension == 2:
+            assert (
+                ax.collections[0].get_offsets().tolist() == sources[1, :, :2].tolist()
+            )
+            assert ax.collections[1].get_offsets().tolist() == [[3.0, 2.0]]
+            assert [t.get_position() for t in ax.texts] == [(1.0, 2.0), (2.0, 1.0)]
+            assert len(ax.lines) == 1
+            assert list(ax.lines[0].get_xdata()) == [1.0, 2.0]
+        else:
+            assert [t.get_position_3d() for t in ax.texts] == [
+                (1.0, 2.0, 1.0),
+                (2.0, 1.0, 2.0),
+            ]
+            assert len(ax.lines) == 2
+            assert list(ax.lines[1].get_data_3d()[2]) == [1.0, 2.0]
     finally:
         plt.close(fig)
 

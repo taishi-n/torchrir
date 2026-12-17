@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import math
 from fractions import Fraction
@@ -54,10 +55,10 @@ def animate_scene_gif(
     from matplotlib.animation import PillowWriter
     from PIL.Image import Image as PillowImage
 
-    _, times, _ = _animation_timeline(schedule, fs, stop_sample, step, fps)
+    timeline = _animation_timeline(schedule, fs, stop_sample, step, fps)
+    frames = len(timeline.indices)
     boundaries = [
-        round(i * stop_sample / fs / len(times) * 100) * 10
-        for i in range(len(times) + 1)
+        round(i * timeline.duration * 100 / frames) * 10 for i in range(frames + 1)
     ]
     durations = np.diff(boundaries).tolist()
     if min(durations) < 10:
@@ -78,17 +79,13 @@ def animate_scene_gif(
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    fig, anim, fps_out = _build_scene_animation(
+    fig, anim = _build_scene_animation(
         room=room,
         sources=sources,
         mics=mics,
         src_traj=src_traj,
         mic_traj=mic_traj,
-        step=step,
-        fps=fps,
-        schedule=schedule,
-        fs=fs,
-        stop_sample=stop_sample,
+        timeline=timeline,
         plot_2d=plot_2d,
         plot_3d=plot_3d,
         annotate_sources=annotate_sources,
@@ -96,7 +93,7 @@ def animate_scene_gif(
     )
     try:
         with _atomic_output(out_path) as temporary:
-            anim.save(temporary, writer=TimedPillowWriter(fps=fps_out))
+            anim.save(temporary, writer=TimedPillowWriter())
     finally:
         plt.close(fig)
     return out_path
@@ -132,32 +129,26 @@ def animate_scene_mp4(
     import matplotlib.pyplot as plt
     from matplotlib.animation import FFMpegWriter
 
-    _animation_timeline(schedule, fs, stop_sample, step, fps)
+    timeline = _animation_timeline(schedule, fs, stop_sample, step, fps)
     if mux_audio:
         if mixture_path is None:
             raise ValueError("mixture_path is required when mux_audio=True")
         import soundfile as sf
 
         info = sf.info(mixture_path)
-        if Fraction(info.frames, info.samplerate) != Fraction(stop_sample) / Fraction(
-            str(fs)
-        ):
+        if Fraction(info.frames, info.samplerate) != timeline.duration:
             raise ValueError("audio duration must match stop_sample / fs")
 
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
-    fig, anim, fps_out = _build_scene_animation(
+    fig, anim = _build_scene_animation(
         room=room,
         sources=sources,
         mics=mics,
         src_traj=src_traj,
         mic_traj=mic_traj,
-        step=step,
-        fps=fps,
-        schedule=schedule,
-        fs=fs,
-        stop_sample=stop_sample,
+        timeline=timeline,
         plot_2d=plot_2d,
         plot_3d=plot_3d,
         annotate_sources=annotate_sources,
@@ -166,7 +157,8 @@ def animate_scene_mp4(
     )
     try:
         with _atomic_output(out_path) as temporary:
-            writer = FFMpegWriter(fps=fps_out)
+            # Matplotlib forwards fractional rates to ffmpeg as strings despite its int stub.
+            writer = FFMpegWriter(fps=timeline.fps)  # ty: ignore[invalid-argument-type]
             anim.save(temporary, writer=writer, dpi=_MP4_DPI)
             if mux_audio and mixture_path is not None:
                 _add_stereo_audio_to_mp4(
@@ -180,13 +172,24 @@ def animate_scene_mp4(
     return out_path
 
 
+@dataclass(frozen=True, slots=True)
+class _AnimationTimeline:
+    steps: int
+    duration: Fraction
+    indices: list[int]
+
+    @property
+    def fps(self) -> float:
+        return float(len(self.indices) / self.duration)
+
+
 def _animation_timeline(
     schedule: FrameSchedule,
     fs: float,
     stop_sample: int,
     step: int,
     fps: float | None,
-) -> tuple[list[int], list[float], float]:
+) -> _AnimationTimeline:
     """Sample held geometry on a uniform display clock without changing duration."""
     if not isinstance(schedule, FrameSchedule):
         raise TypeError("schedule must be a FrameSchedule")
@@ -213,8 +216,7 @@ def _animation_timeline(
     sampled = [(i * stop_sample) // frames for i in range(frames)]
     active = np.searchsorted([starts[i] for i in selected], sampled, side="right") - 1
     indices = [selected[i] for i in active]
-    times = [float(i * duration / frames) for i in range(frames)]
-    return indices, times, float(frames / duration)
+    return _AnimationTimeline(len(starts), duration, indices)
 
 
 def _build_scene_animation(
@@ -224,11 +226,7 @@ def _build_scene_animation(
     mics: object | torch.Tensor | Sequence,
     src_traj: Optional[torch.Tensor | Sequence],
     mic_traj: Optional[torch.Tensor | Sequence],
-    step: int,
-    fps: Optional[float],
-    schedule: FrameSchedule,
-    fs: float,
-    stop_sample: int,
+    timeline: _AnimationTimeline,
     plot_2d: bool,
     plot_3d: bool,
     annotate_sources: bool,
@@ -253,8 +251,8 @@ def _build_scene_animation(
     if src_traj is None and mic_traj is None:
         raise ValueError("at least one trajectory is required for animation")
 
-    indices, times, fps_out = _animation_timeline(schedule, fs, stop_sample, step, fps)
-    steps = len(schedule)
+    steps = timeline.steps
+    frames = len(timeline.indices)
     src_traj_t = _trajectory_to_cpu(src_traj, src_pos, steps)
     mic_traj_t = _trajectory_to_cpu(mic_traj, mic_pos, steps)
     if src_traj_t.shape[0] != steps or mic_traj_t.shape[0] != steps:
@@ -285,20 +283,16 @@ def _build_scene_animation(
 
         src_scatter = ax.scatter([], [], marker="^", color="tab:green", label="sources")
         mic_scatter = ax.scatter([], [], marker="o", color="tab:orange", label="mics")
-        src_lines = []
-        mic_lines = []
-        for _ in range(view_src_traj.shape[1]):
-            if view_dim == 2:
-                (line,) = ax.plot([], [], color="tab:green", alpha=0.6)
-            else:
-                (line,) = ax.plot([], [], [], color="tab:green", alpha=0.6)
-            src_lines.append(line)
-        for _ in range(view_mic_traj.shape[1]):
-            if view_dim == 2:
-                (line,) = ax.plot([], [], color="tab:orange", alpha=0.6)
-            else:
-                (line,) = ax.plot([], [], [], color="tab:orange", alpha=0.6)
-            mic_lines.append(line)
+        trails = []
+        for trajectory, color in (
+            (view_src_traj, "tab:green"),
+            (view_mic_traj, "tab:orange"),
+        ):
+            for track in trajectory.unbind(dim=1):
+                if torch.equal(track, track[:1].expand_as(track)):
+                    continue
+                (line,) = ax.plot([], [], color=color, alpha=0.6)
+                trails.append((track, line))
         source_texts = []
         if annotate_sources:
             for idx in range(view_src_traj.shape[1]):
@@ -315,64 +309,51 @@ def _build_scene_animation(
             ax, annotation_lines, fontsize=_VIDEO_FONT_SIZE_PT
         )
 
-        def _frame(i: int):
-            idx = indices[i]
-            src_frame = view_src_traj[: idx + 1]
-            mic_frame = view_mic_traj[: idx + 1]
-            src_pos_frame = view_src_traj[idx]
-            mic_pos_frame = view_mic_traj[idx]
+        artists = [
+            src_scatter,
+            mic_scatter,
+            *(line for _, line in trails),
+            *source_texts,
+        ]
+        if annotation_text is not None:
+            artists.append(annotation_text)
 
-            if view_dim == 2:
-                src_scatter.set_offsets(src_pos_frame)
-                mic_scatter.set_offsets(mic_pos_frame)
-                for s_idx, line in enumerate(src_lines):
-                    xy = src_frame[:, s_idx, :]
-                    line.set_data(xy[:, 0], xy[:, 1])
-                for m_idx, line in enumerate(mic_lines):
-                    xy = mic_frame[:, m_idx, :]
-                    line.set_data(xy[:, 0], xy[:, 1])
-                if annotate_sources:
-                    for s_idx, text in enumerate(source_texts):
-                        pos = src_pos_frame[s_idx]
-                        text.set_position((float(pos[0]), float(pos[1])))
-            else:
-                setattr(
-                    src_scatter,
-                    "_offsets3d",
-                    (src_pos_frame[:, 0], src_pos_frame[:, 1], src_pos_frame[:, 2]),
-                )
-                setattr(
-                    mic_scatter,
-                    "_offsets3d",
-                    (mic_pos_frame[:, 0], mic_pos_frame[:, 1], mic_pos_frame[:, 2]),
-                )
-                for s_idx, line in enumerate(src_lines):
-                    xyz = src_frame[:, s_idx, :]
-                    line.set_data(xyz[:, 0], xyz[:, 1])
-                    line.set_3d_properties(xyz[:, 2])
-                for m_idx, line in enumerate(mic_lines):
-                    xyz = mic_frame[:, m_idx, :]
-                    line.set_data(xyz[:, 0], xyz[:, 1])
-                    line.set_3d_properties(xyz[:, 2])
-                if annotate_sources:
-                    for s_idx, text in enumerate(source_texts):
-                        pos = src_pos_frame[s_idx]
-                        text.set_position((float(pos[0]), float(pos[1])))
-                        text.set_3d_properties(float(pos[2]))
-            ax.set_title(f"t = {times[i]:.2f} s", fontsize=_VIDEO_FONT_SIZE_PT)
-            artists = [src_scatter, mic_scatter, *src_lines, *mic_lines, *source_texts]
-            if annotation_text is not None:
-                artists.append(annotation_text)
+        def _frame(i: int):
+            idx = timeline.indices[i]
+            src_positions = view_src_traj[idx]
+            for scatter, positions in (
+                (src_scatter, src_positions),
+                (mic_scatter, view_mic_traj[idx]),
+            ):
+                if view_dim == 2:
+                    scatter.set_offsets(positions)
+                else:
+                    setattr(scatter, "_offsets3d", positions.unbind(dim=1))
+
+            for track, line in trails:
+                points = track[: idx + 1]
+                line.set_data(points[:, 0], points[:, 1])
+                if view_dim == 3:
+                    line.set_3d_properties(points[:, 2])
+
+            for s_idx, text in enumerate(source_texts):
+                pos = src_positions[s_idx]
+                text.set_position((float(pos[0]), float(pos[1])))
+                if view_dim == 3:
+                    text.set_3d_properties(float(pos[2]))
+
+            time = float(i * timeline.duration / frames)
+            ax.set_title(f"t = {time:.2f} s", fontsize=_VIDEO_FONT_SIZE_PT)
             return artists
 
         anim = animation.FuncAnimation(
             fig,
             _frame,
-            frames=len(times),
-            interval=1000 / float(fps_out),
+            frames=frames,
+            interval=1000 / timeline.fps,
             blit=False,
         )
-        return fig, anim, fps_out
+        return fig, anim
     except BaseException:
         plt.close(fig)
         raise

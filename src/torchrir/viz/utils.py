@@ -67,7 +67,7 @@ def _trajectory_to_cpu(
 ) -> torch.Tensor:
     """Normalize trajectory to CPU tensor with shape (T, N, dim)."""
     if traj is None:
-        return fallback_pos.unsqueeze(0).repeat(steps, 1, 1)
+        return fallback_pos.unsqueeze(0).expand(steps, -1, -1)
     traj = _to_cpu(traj)
     if traj.ndim != 3:
         raise ValueError("trajectory must be of shape (T, N, dim)")

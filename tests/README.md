@@ -258,7 +258,8 @@ must fail validation.
 3. **Exercise actual media output.**
    `test_viz_animation.py` exercises actual GIF/MP4 rendering for 2D/3D scenes
    with source annotations enabled and disabled, exact timing, decoding, HD
-   dimensions, and requested audio streams. Low-FPS MP4 cases verify complete
+   dimensions, and requested audio streams. Mixed scenes check moving trails
+   and stationary markers in both views. Low-FPS MP4 cases verify complete
    decoded audio sample coverage and channel correlation through the tail.
    Failure-injection tests cover missing tools/inputs, encoder failures, atomic
    destination preservation, temporary-name collisions, and Figure cleanup.

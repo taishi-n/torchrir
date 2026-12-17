@@ -367,7 +367,7 @@ def test_animate_scene_mp4_uses_hd_canvas(
 
     def _fake_build_scene_animation(**kwargs):
         calls["figsize"] = kwargs["figsize"]
-        return object(), _DummyAnim(), 12
+        return object(), _DummyAnim()
 
     monkeypatch.setattr(
         viz_animation, "_build_scene_animation", _fake_build_scene_animation
@@ -395,7 +395,7 @@ def test_animate_scene_mp4_uses_hd_canvas(
     assert viz_animation._MP4_HEIGHT_PX == 720
     assert viz_animation._VIDEO_FONT_SIZE_PT == 24.0
     assert calls["figsize"] == viz_animation._MP4_FIGSIZE_INCHES
-    assert calls["writer_fps"] == 12
+    assert calls["writer_fps"] == 20
     saved_path, writer, dpi = cast(tuple[Path, object, int], calls["anim_save"])
     assert saved_path.name == out_path.name
     assert out_path.read_bytes() == b"video"
