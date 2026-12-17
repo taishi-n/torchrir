@@ -396,6 +396,8 @@ device=...)` and pass it as the keyword-only `progress` argument to
 - Returned RIRs always use the physical propagation-time sample axis.
   Fractional-delay FIR group delay is an internal implementation detail and
   late arrivals retain their available support at the requested horizon.
+- A prior simulation under `torch.inference_mode()` does not affect later
+  position gradients computed with autograd enabled and fresh input tensors.
 - Sabine conversion uses `12 ln(10) / c` in 2D and `24 ln(10) / c` in 3D.
   Targets requiring an absorption coefficient above one are rejected.
 - A diffuse handoff requires `tdiff > 0`. Its level is estimated from the
@@ -659,7 +661,8 @@ itself and names beginning with `torchrir.` are already qualified.
   normalization, and exponent-scaled `fs / c` delay conversion. An image,
   attenuation, diffuse sample, or metadata value that is not representable
   fails explicitly; a delay beyond the usable sample domain is excluded before
-  any `int64` index cast instead of wrapping into the RIR.
+  conversion to an integer index. On MPS, bounded RIRs can use 32-bit tap
+  indices when the entire filter and all contributing delays fit.
 - Diffuse handoff RMS uses max-absolute-value scaling, and metadata uses stable
   microphone centers, pair distances, horizontal distances, and angles. These
   paths therefore preserve finite extreme and subnormal values without

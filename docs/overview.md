@@ -268,14 +268,25 @@ evaluates the `fs / c` delay factor in bounded exponent steps. Static, batched,
 and dynamic contribution paths share this implementation. Image indices are
 counted with checked integer arithmetic and streamed in bounded
 `image_chunk_size` batches rather than materializing a complete grid. Arrivals
-outside the usable sample domain are masked before conversion to `int64`, so
+outside the usable sample domain are masked before integer conversion, so
 they cannot wrap to a negative or unrelated RIR index. A final image position or
 attenuation that cannot be represented in the selected simulation dtype raises
-an explicit `ValueError`.
+an explicit `ValueError`. Use a physically scaled coordinate system when
+possible. A finite real-world scene can exceed a floating dtype's range.
 
-This behavior prevents avoidable intermediate overflow; it does not promise
-that every mathematically finite real-world scene is representable in a chosen
-floating dtype. Use a physically scaled coordinate system when possible.
+### Image-source accumulation
+
+CPU accumulation skips paths whose entire fractional-delay filter falls
+outside the required ISM interval. The interval includes the diffuse
+crossfade when enabled. A late arrival still contributes any taps that
+overlap the interval. Geometry validation and zero-phase filter lengths use
+the full set of paths.
+
+With `use_lut=True`, a row of the fractional-delay table holds the
+Hann-windowed sinc values for all taps at one fractional offset. A second
+row stores the interpolation slopes. Each path selects one interval and
+interpolates its taps with the same fractional weight. Direct sinc
+evaluation remains available with `use_lut=False` and is used on MPS.
 
 ### Diffuse tail
 

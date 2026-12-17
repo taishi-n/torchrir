@@ -36,7 +36,7 @@ correctness for simulation or convolution kernels.
   reflection gains, directivity reflection parity, and fractional-delay
   accumulation against small direct formulas. It also exercises finite
   `float64` geometry near `1e308`, stable directivity normalization,
-  exponent-scaled delay conversion, and masking before `int64` accumulation.
+  exponent-scaled delay conversion, and masking before integer conversion.
 - `test_simulation_invariants.py` checks reciprocity, permutation equivariance,
   translation invariance, static/dynamic equivalence, chunk invariance, and
   diffuse-tail reproducibility.
@@ -251,8 +251,10 @@ must fail validation.
    CPU jobs provide Pillow and ffmpeg/ffprobe;
    inputs are synthetic, with no pixel hashes or wall-clock performance thresholds.
 4. **Retain manual accelerator validation.**
-   Existing device tests cover basic static/dynamic RIR parity and both dynamic
-   convolution conventions' gradients. Extended checks cover static and
+   Device tests cover static/dynamic RIR parity, directional position gradients
+   after inference, masked extreme delays on MPS, seeded diffuse prefixes,
+   and gradients for both dynamic convolution conventions. They check the
+   actual simulation and output device. Extended checks cover static and
    observation-time output/gradient parity, multi-source/microphone and
    chunk-boundary cases, and CUDA eager/compiled accumulation parity with LUT
    enabled/disabled.

@@ -3,25 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import cache
 
 import torch
 from torch import Tensor
 
 from ...config import ResolvedSimulationConfig
+from .diffuse import _diffuse_transition
 
-_SINC_LUT_CACHE: dict[tuple[int, int, str, torch.dtype], Tensor] = {}
-_FDL_GRID_CACHE: dict[tuple[int, str, torch.dtype], Tensor] = {}
-_FDL_OFFSETS_CACHE: dict[tuple[int, str], Tensor] = {}
-_FDL_WINDOW_CACHE: dict[tuple[int, str, torch.dtype], Tensor] = {}
+_FilterConstants = tuple[Tensor, Tensor, Tensor]
 _AccumFn = Callable[[Tensor, Tensor, Tensor], None]
-_ACCUM_BATCH_COMPILED: dict[tuple[str, torch.dtype, int, int, bool, int], _AccumFn] = {}
+_ACCUM_BATCH_COMPILED: dict[tuple[str, torch.dtype, int, int, int], _AccumFn] = {}
 
 
 def _accumulate_rir_batch(
     rir: Tensor, sample: Tensor, amplitude: Tensor, cfg: ResolvedSimulationConfig
 ) -> None:
     """Accumulate fractional-delay contributions for all sources/mics."""
-    fn = _get_accumulate_fn(cfg, rir.device, amplitude.dtype)
+    fn = _get_accumulate_fn(cfg, rir.device, amplitude.dtype, cfg.accumulate_chunk_size)
     return fn(rir, sample, amplitude)
 
 
@@ -30,84 +29,102 @@ def _accumulate_rir_batch_impl(
     sample: Tensor,
     amplitude: Tensor,
     *,
+    constants: _FilterConstants,
+    stop: int,
     fdl: int,
     lut_gran: int,
-    use_lut: bool,
     chunk_size: int,
 ) -> None:
     """Implementation for batch accumulation (optionally compiled)."""
-    int64_bound = torch.tensor(
-        float(1 << 63),
-        device=sample.device,
-        dtype=sample.dtype,
-    )
-    sample_is_castable = torch.isfinite(sample) & (torch.abs(sample) < int64_bound)
-    safe_sample = torch.where(sample_is_castable, sample, torch.zeros_like(sample))
-    idx0 = torch.floor(safe_sample).to(torch.int64)
+    n_src, n_mic, nsample = rir.shape
+    # Reserve one bit of headroom for adding signed filter offsets. Put any
+    # non-castable center a full filter length before sample zero.
+    narrow = sample.device.type == "mps" and nsample + fdl <= 1 << 30
+    bound = float(1 << 30) if narrow else float(1 << 63)
+    safe_sample = torch.where(torch.abs(sample) < bound, sample, -float(fdl))
+    idx0 = torch.floor(safe_sample).to(torch.int32 if narrow else torch.int64)
     frac = safe_sample - idx0.to(sample.dtype)
 
-    n_src, n_mic, nsample = rir.shape
     n_sm = n_src * n_mic
     idx0 = idx0.view(n_sm, -1)
     frac = frac.view(n_sm, -1)
     amplitude = amplitude.view(n_sm, -1)
-    sample_is_castable = sample_is_castable.view(n_sm, -1)
 
     fdl2 = (fdl - 1) // 2
 
-    n = _get_fdl_grid(fdl, device=rir.device, dtype=sample.dtype)
-    offsets = _get_fdl_offsets(fdl, device=rir.device)
-    window = _get_fdl_window(fdl, device=rir.device, dtype=sample.dtype)
+    offsets, first, second = constants
+    if narrow:
+        offsets = offsets.int()
 
-    if use_lut:
-        sinc_lut = _get_sinc_lut(fdl, lut_gran, device=rir.device, dtype=sample.dtype)
-
-    sm_offsets = (
-        torch.arange(n_sm, device=rir.device, dtype=torch.int64) * nsample
-    ).view(n_sm, 1, 1)
-    rir_flat = rir.view(-1)
-
+    rir_rows = rir.view(n_sm, nsample)
     n_img = idx0.shape[1]
     for start in range(0, n_img, chunk_size):
         end = min(start + chunk_size, n_img)
         idx = idx0[:, start:end]
         amp = amplitude[:, start:end]
         frac_m = frac[:, start:end]
-        castable = sample_is_castable[:, start:end]
+        row_offsets = None
+        # CPU compaction avoids expanding all taps of paths that cannot
+        # contribute. Keep accelerator shapes static and avoid host sync.
+        if sample.device.type == "cpu":
+            overlap = (idx >= -fdl2) & (idx < stop + fdl2)
+            if not overlap.all():
+                rows, paths = torch.where(overlap)
+                idx = idx[rows, paths]
+                amp = amp[rows, paths]
+                frac_m = frac_m[rows, paths]
+                row_offsets = rows[:, None] * nsample
 
-        if use_lut:
-            x_off_frac = (1.0 - frac_m) * lut_gran
-            lut_gran_off = torch.floor(x_off_frac).to(torch.int64)
-            x_off = x_off_frac - lut_gran_off.to(sample.dtype)
-            lut_pos = lut_gran_off[..., None] + (
-                n[None, None, :].to(torch.int64) * lut_gran
-            )
-
-            s0 = torch.take(sinc_lut, lut_pos)
-            s1 = torch.take(sinc_lut, lut_pos + 1)
-            interp = s0 + x_off[..., None] * (s1 - s0)
-            filt = interp * window[None, None, :]
+        if lut_gran:
+            position = (1.0 - frac_m) * lut_gran
+            lower = torch.floor(position)
+            base, slope = first, second
+            selected = lower.to(torch.int64).flatten()
+            filt = torch.addcmul(
+                base.index_select(0, selected),
+                slope.index_select(0, selected),
+                (position - lower).reshape(-1, 1),
+            ).view(*lower.shape, fdl)
         else:
-            t = n[None, None, :] - fdl2 - frac_m[..., None]
-            filt = torch.sinc(t) * window[None, None, :]
+            grid, window = first, second
+            filt = torch.sinc(grid - frac_m[..., None]) * window
 
         contrib = amp[..., None] * filt
-        target = idx[..., None] + offsets[None, None, :]
-        valid = castable[..., None] & (target >= 0) & (target < nsample)
-        target.clamp_(0, nsample - 1).add_(sm_offsets)
-        target_flat = target.reshape(-1).to(torch.int64)
-        values_flat = torch.where(valid, contrib, 0.0).reshape(-1)
-        rir_flat.scatter_add_(0, target_flat, values_flat)
+        target = idx[..., None] + offsets
+        # A fully contained CPU block needs neither clipping nor a per-tap mask.
+        if (
+            sample.device.type != "cpu"
+            or not ((idx >= fdl2) & (idx < stop - fdl2)).all()
+        ):
+            valid = (target >= 0) & (target < stop)
+            contrib = torch.where(valid, contrib, 0.0)
+            if narrow:
+                # Spread zero writes instead of contending on the two endpoints.
+                target.remainder_(nsample)
+            else:
+                target.clamp_(0, nsample - 1)
+        if row_offsets is None:
+            rir_rows.scatter_add_(1, target.flatten(1), contrib.flatten(1))
+        else:
+            target.add_(row_offsets)
+            rir_rows.view(-1).scatter_add_(0, target.flatten(), contrib.flatten())
 
 
 def _get_accumulate_fn(
-    cfg: ResolvedSimulationConfig, device: torch.device, dtype: torch.dtype
+    cfg: ResolvedSimulationConfig,
+    device: torch.device,
+    dtype: torch.dtype,
+    chunk_size: int,
 ) -> _AccumFn:
     """Return an accumulation function with config-bound constants."""
     use_lut = cfg.use_lut and device.type != "mps"
     fdl = cfg.frac_delay_length
-    lut_gran = cfg.sinc_lut_granularity
-    chunk_size = cfg.accumulate_chunk_size
+    lut_gran = cfg.sinc_lut_granularity if use_lut else 0
+    constants = _filter_constants(fdl, lut_gran, device, dtype)
+    stop = cfg.nsample
+    if device.type == "cpu" and cfg.tdiff is not None:
+        start, blend_len = _diffuse_transition(cfg.tdiff, cfg.fs, cfg.nsample)
+        stop = min(stop, start + blend_len)
 
     def _fn(rir: Tensor, sample: Tensor, amplitude: Tensor) -> None:
         _accumulate_rir_batch_impl(
@@ -116,13 +133,14 @@ def _get_accumulate_fn(
             amplitude,
             fdl=fdl,
             lut_gran=lut_gran,
-            use_lut=use_lut,
+            constants=constants,
+            stop=stop if device.type == "cpu" else rir.shape[-1],
             chunk_size=chunk_size,
         )
 
     if device.type not in ("cuda", "mps") or not cfg.use_compile:
         return _fn
-    key = (str(device), dtype, fdl, lut_gran, use_lut, chunk_size)
+    key = (str(device), dtype, fdl, lut_gran, chunk_size)
     compiled = _ACCUM_BATCH_COMPILED.get(key)
     if compiled is None:
         compiled = torch.compile(_fn, dynamic=True)
@@ -130,45 +148,24 @@ def _get_accumulate_fn(
     return compiled
 
 
-def _get_fdl_grid(fdl: int, *, device: torch.device, dtype: torch.dtype) -> Tensor:
-    key = (fdl, str(device), dtype)
-    cached = _FDL_GRID_CACHE.get(key)
-    if cached is None:
-        cached = torch.arange(fdl, device=device, dtype=dtype)
-        _FDL_GRID_CACHE[key] = cached
-    return cached
+@cache
+@torch.inference_mode(False)
+def _filter_constants(
+    fdl: int, lut_gran: int, device: torch.device, dtype: torch.dtype
+) -> _FilterConstants:
+    """Create shared constants outside inference mode so autograd can save them."""
+    half = (fdl - 1) // 2
+    offsets = torch.arange(fdl, device=device, dtype=torch.int64) - half
+    window = torch.hann_window(fdl, periodic=False, device=device, dtype=dtype)
+    if not lut_gran:
+        return offsets, offsets.to(dtype), window
 
-
-def _get_fdl_offsets(fdl: int, *, device: torch.device) -> Tensor:
-    key = (fdl, str(device))
-    cached = _FDL_OFFSETS_CACHE.get(key)
-    if cached is None:
-        fdl2 = (fdl - 1) // 2
-        cached = torch.arange(fdl, device=device, dtype=torch.int64) - fdl2
-        _FDL_OFFSETS_CACHE[key] = cached
-    return cached
-
-
-def _get_fdl_window(fdl: int, *, device: torch.device, dtype: torch.dtype) -> Tensor:
-    key = (fdl, str(device), dtype)
-    cached = _FDL_WINDOW_CACHE.get(key)
-    if cached is None:
-        cached = torch.hann_window(fdl, periodic=False, device=device, dtype=dtype)
-        _FDL_WINDOW_CACHE[key] = cached
-    return cached
-
-
-def _get_sinc_lut(
-    fdl: int, lut_gran: int, *, device: torch.device, dtype: torch.dtype
-) -> Tensor:
-    """Create a sinc lookup table for fractional delays."""
-    key = (fdl, lut_gran, str(device), dtype)
-    cached = _SINC_LUT_CACHE.get(key)
-    if cached is not None:
-        return cached
-    fdl2 = (fdl - 1) // 2
-    lut_size = (fdl + 1) * lut_gran + 1
-    n = torch.linspace(-fdl2 - 1, fdl2 + 1, lut_size, device=device, dtype=dtype)
-    cached = torch.sinc(n)
-    _SINC_LUT_CACHE[key] = cached
-    return cached
+    size = (fdl + 1) * lut_gran + 1
+    sinc = torch.sinc(
+        torch.linspace(-half - 1, half + 1, size, device=device, dtype=dtype)
+    )
+    # At integer delays the reversed fractional coordinate equals lut_gran.
+    bins = torch.arange(lut_gran + 1, device=device)
+    indices = bins[:, None] + (offsets + half) * lut_gran
+    values = sinc[indices]
+    return offsets, values * window, (sinc[indices + 1] - values) * window

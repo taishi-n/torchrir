@@ -20,7 +20,7 @@ from torchrir.config import (
 )
 from torchrir.models import DynamicScene, MicrophoneArray, Room, Source, StaticScene
 from torchrir.sim import simulate
-from torchrir.sim.ism.accumulate import _accumulate_rir_batch
+from torchrir.sim.ism.accumulate import _accumulate_rir_batch, _filter_constants
 from torchrir.sim.ism.contributions import (
     _compute_image_contributions,
     _compute_image_contributions_batch,
@@ -664,6 +664,34 @@ def test_fractional_delay_accumulation_matches_direct_reference(
 
 @pytest.mark.numerical
 @pytest.mark.parametrize("use_lut", [False, True])
+def test_position_gradient_after_inference(use_lut: bool) -> None:
+    room = Room.shoebox(size=[5.0, 4.0], fs=16000, beta=[0.8] * 4)
+    mics = MicrophoneArray.from_positions([[2.0, 1.4]])
+    config = SimulationConfig(nsample=512, max_order=1, use_lut=use_lut)
+
+    def response() -> tuple[torch.Tensor, torch.Tensor]:
+        position = torch.tensor([[1.0, 1.1]], requires_grad=True)
+        scene = StaticScene(
+            room=room, sources=Source.from_positions(position), mics=mics
+        )
+        return simulate(scene, config).rirs, position
+
+    reference, pos = response()
+    (expected,) = torch.autograd.grad(reference.square().sum(), pos)
+    assert torch.isfinite(expected).all() and expected.abs().sum() > 0
+    # Exercise the first use in inference mode regardless of test order.
+    _filter_constants.cache_clear()
+    with torch.inference_mode():
+        torch.testing.assert_close(response()[0], reference)
+    for _ in range(2):
+        output, pos = response()
+        (gradient,) = torch.autograd.grad(output.square().sum(), pos)
+        torch.testing.assert_close(output, reference)
+        torch.testing.assert_close(gradient, expected)
+
+
+@pytest.mark.numerical
+@pytest.mark.parametrize("use_lut", [False, True])
 def test_fractional_delay_accumulation_passes_gradcheck(use_lut: bool) -> None:
     samples = torch.tensor(
         [[[0.23, 5.37], [2.13, 11.27]], [[1.17, 6.33], [3.21, 10.39]]],
@@ -743,6 +771,31 @@ def test_accumulation_is_independent_of_chunk_size() -> None:
         outputs.append(output)
     torch.testing.assert_close(outputs[0], outputs[1], rtol=0, atol=0)
     torch.testing.assert_close(outputs[0], outputs[2], rtol=0, atol=0)
+
+
+@pytest.mark.numerical
+@pytest.mark.parametrize("fdl, granularity", [(1, 1), (7, 4), (81, 20)])
+def test_lut_interpolates_windowed_sinc_at_interval_edges_and_midpoints(
+    fdl: int,
+    granularity: int,
+) -> None:
+    fractions = torch.arange(2 * granularity, dtype=torch.float64) / (2 * granularity)
+    samples = (fractions + fdl // 2).reshape(1, -1, 1)
+    result = samples.new_zeros(1, len(fractions), fdl)
+    config = _resolved_accumulation_config(
+        nsample=fdl,
+        dtype=samples.dtype,
+        frac_delay_length=fdl,
+        sinc_lut_granularity=granularity,
+        use_lut=True,
+    )
+    _accumulate_rir_batch(result, samples, torch.ones_like(samples), config)
+    offsets = torch.arange(fdl, dtype=samples.dtype) - fdl // 2
+    nodes = torch.arange(granularity + 1, dtype=samples.dtype) / granularity
+    sinc = torch.sinc(offsets - nodes[:, None])
+    expected = torch.stack([sinc[:-1], (sinc[:-1] + sinc[1:]) / 2], dim=1).flatten(0, 1)
+    expected *= torch.hann_window(fdl, periodic=False, dtype=samples.dtype)
+    torch.testing.assert_close(result[0], expected, rtol=1e-12, atol=1e-13)
 
 
 @pytest.mark.numerical
