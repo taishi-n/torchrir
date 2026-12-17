@@ -137,7 +137,7 @@ def test_kernel_and_result_share_one_resolved_config(
         captured.append(resolved)
         return torch.zeros(1, 1, resolved.nsample, dtype=resolved.dtype)
 
-    monkeypatch.setattr(simulator_module, "_simulate_static_rir", fake_kernel)
+    monkeypatch.setattr(simulator_module, "_simulate_rir", fake_kernel)
     result = simulate(scene, SimulationConfig(max_order=0, nsample=32))
     assert captured == [result.config]
     assert captured[0] is result.config

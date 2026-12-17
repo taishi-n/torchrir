@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..config import SimulationConfig, _resolve_simulation_config
 from ..models import DynamicScene, RIRResult, StaticScene
-from .ism.api import _simulate_dynamic_rir, _simulate_static_rir
+from .ism.api import _simulate_rir
 
 
 def simulate(
@@ -34,12 +34,8 @@ def simulate(
         tensor_values=tensor_values,
     )
 
-    if isinstance(scene, DynamicScene):
-        rirs = _simulate_dynamic_rir(scene, resolved)
-    else:
-        rirs = _simulate_static_rir(scene, resolved)
     return RIRResult(
-        rirs=rirs,
+        rirs=_simulate_rir(scene, resolved),
         scene=scene,
         config=resolved,
     )

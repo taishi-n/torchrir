@@ -1,132 +1,87 @@
-"""Move validated scene tensors to the resolved execution device and dtype."""
+"""Prepare and revalidate all geometry in the simulation dtype."""
 
 from __future__ import annotations
 
-import torch
+from dataclasses import dataclass
+
 from torch import Tensor
 
-from ...models import MicrophoneArray, Room, Source
+from ...config import ResolvedSimulationConfig
+from ...models import DynamicScene, StaticScene
+from ...util.orientation import normalize_orientation
 from ...util.tensor import as_float_tensor, ensure_dim
+from .helpers import _resolve_beta, _validate_beta
+from .validate import (
+    _validate_pos_shapes,
+    _validate_positions_in_room,
+    _validate_source_mic_separation,
+    _validate_traj_shapes,
+)
 
 
-def _prepare_static_tensors(
-    *,
-    room: Room,
-    sources: Source,
-    microphones: MicrophoneArray,
-    device: torch.device,
-    dtype: torch.dtype,
-) -> tuple[
-    Tensor,
-    Tensor,
-    Tensor | None,
-    Tensor | None,
-    Tensor,
-    int,
-]:
-    source_positions = as_float_tensor(
-        sources.positions,
-        device=device,
-        dtype=dtype,
-        name="source positions",
-    )
-    microphone_positions = as_float_tensor(
-        microphones.positions,
-        device=device,
-        dtype=dtype,
-        name="microphone positions",
-    )
-    source_orientation = _move_optional_tensor(
-        sources.orientation,
-        device=device,
-        dtype=dtype,
-        name="source orientation",
-    )
-    microphone_orientation = _move_optional_tensor(
-        microphones.orientation,
-        device=device,
-        dtype=dtype,
-        name="microphone orientation",
-    )
-    room_size = ensure_dim(
-        as_float_tensor(room.size, device=device, dtype=dtype, name="room size")
-    )
-    return (
-        source_positions,
-        microphone_positions,
-        source_orientation,
-        microphone_orientation,
-        room_size,
-        int(room_size.numel()),
-    )
+@dataclass(frozen=True, slots=True, eq=False)
+class ISMInputs:
+    sources: Tensor
+    microphones: Tensor
+    source_directions: Tensor | None
+    microphone_directions: Tensor | None
+    room_size: Tensor
+    beta: Tensor
 
 
-def _prepare_dynamic_tensors(
-    *,
-    room: Room,
-    source_trajectory: Tensor,
-    microphone_trajectory: Tensor,
-    source_orientation: Tensor | None,
-    microphone_orientation: Tensor | None,
-    device: torch.device,
-    dtype: torch.dtype,
-) -> tuple[
-    Tensor,
-    Tensor,
-    Tensor | None,
-    Tensor | None,
-    Tensor,
-    int,
-]:
-    source_trajectory = as_float_tensor(
-        source_trajectory,
-        device=device,
-        dtype=dtype,
-        name="source trajectory",
-    )
-    microphone_trajectory = as_float_tensor(
-        microphone_trajectory,
-        device=device,
-        dtype=dtype,
-        name="microphone trajectory",
-    )
-    if source_trajectory.ndim == 2:
-        source_trajectory = source_trajectory.unsqueeze(1)
-    if microphone_trajectory.ndim == 2:
-        microphone_trajectory = microphone_trajectory.unsqueeze(1)
+def prepare_ism_inputs(
+    scene: StaticScene | DynamicScene, config: ResolvedSimulationConfig
+) -> ISMInputs:
+    """Canonicalize coordinates as (frames, entities, dimensions)."""
 
-    source_orientation = _move_optional_tensor(
-        source_orientation,
-        device=device,
-        dtype=dtype,
-        name="source orientation",
-    )
-    microphone_orientation = _move_optional_tensor(
-        microphone_orientation,
-        device=device,
-        dtype=dtype,
-        name="microphone orientation",
-    )
-    room_size = ensure_dim(
-        as_float_tensor(room.size, device=device, dtype=dtype, name="room size")
-    )
-    return (
-        source_trajectory,
-        microphone_trajectory,
-        source_orientation,
-        microphone_orientation,
-        room_size,
-        int(room_size.numel()),
-    )
+    def move(value: Tensor, name: str) -> Tensor:
+        return as_float_tensor(
+            value, device=config.device, dtype=config.dtype, name=name
+        )
 
+    def directions(value: Tensor | None, pattern: str, name: str) -> Tensor | None:
+        if pattern == "omni":
+            return None
+        if value is None:
+            raise ValueError(f"{name} orientation required for non-omni directivity")
+        return normalize_orientation(move(value, f"{name} orientation"))
 
-def _move_optional_tensor(
-    value: Tensor | None,
-    *,
-    device: torch.device,
-    dtype: torch.dtype,
-    name: str,
-) -> Tensor | None:
-    if value is None:
-        return None
-    return as_float_tensor(value, device=device, dtype=dtype, name=name)
+    room_size = ensure_dim(move(scene.room.size, "room size"))
+    dim = room_size.numel()
+    if isinstance(scene, DynamicScene):
+        sources = move(scene.src_traj, "source trajectory")
+        mics = move(scene.mic_traj, "microphone trajectory")
+        if sources.ndim == 2:
+            sources = sources.unsqueeze(1)
+        if mics.ndim == 2:
+            mics = mics.unsqueeze(1)
+        _validate_traj_shapes(sources, mics, dim)
+        source_name, mic_name = "src_traj", "mic_traj"
+    else:
+        sources = move(scene.sources.positions, "source positions")
+        mics = move(scene.mics.positions, "microphone positions")
+        _validate_pos_shapes(sources, mics, dim)
+        source_name, mic_name = "source positions", "microphone positions"
+
+    _validate_positions_in_room(sources, room_size, name=source_name)
+    _validate_positions_in_room(mics, room_size, name=mic_name)
+    _validate_source_mic_separation(
+        sources, mics, min_distance=config.min_source_mic_distance
+    )
+    if isinstance(scene, StaticScene):
+        sources, mics = sources.unsqueeze(0), mics.unsqueeze(0)
+    beta = _resolve_beta(
+        scene.room, room_size, device=config.device, dtype=config.dtype
+    )
+    return ISMInputs(
+        sources=sources,
+        microphones=mics,
+        source_directions=directions(
+            scene.sources.orientation, scene.sources.directivity, "source"
+        ),
+        microphone_directions=directions(
+            scene.mics.orientation, scene.mics.directivity, "microphone"
+        ),
+        room_size=room_size,
+        beta=_validate_beta(beta, dim),
+    )

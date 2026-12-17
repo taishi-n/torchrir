@@ -32,14 +32,20 @@ correctness for simulation or convolution kernels.
 - `test_config.py` exercises both requested and resolved settings, including
   the shared distance, seed, filter and chunk limits. `test_room.py` covers
   canonical positions and orientations for sources and microphones.
-- `test_numerical_ism.py` checks image enumeration, mirror geometry, asymmetric
-  reflection gains, directivity reflection parity, and fractional-delay
-  accumulation against small direct formulas. It also exercises finite
+- `test_numerical_ism.py` checks lexicographic image enumeration across
+  chunk boundaries, mirror geometry, asymmetric reflection gains, directivity
+  reflection parity, and fractional-delay accumulation against small direct
+  formulas. It checks position gradients before and after inference for both
+  fractional-delay modes and exercises finite
   `float64` geometry near `1e308`, stable directivity normalization,
   exponent-scaled delay conversion, and masking before integer conversion.
 - `test_simulation_invariants.py` checks reciprocity, permutation equivariance,
   translation invariance, static/dynamic equivalence, chunk invariance, and
   diffuse-tail reproducibility.
+- `test_ism_work_budget.py` counts tap contributions for short CPU RIRs,
+  including paths that only partly overlap the end of the ISM interval.
+  It checks zero gradients when all paths arrive too late and bounds the
+  largest tap batch across image and frame splits.
 - `test_diffuse_hpf.py` checks extreme/subnormal handoff RMS, sample-index
   overflow handling, representability failures, seeded prefixes that end
   inside a crossfade or a noise block, and both high-pass filter phases.

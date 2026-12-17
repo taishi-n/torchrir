@@ -17,10 +17,19 @@ _ACCUM_BATCH_COMPILED: dict[tuple[str, torch.dtype, int, int, int], _AccumFn] = 
 
 
 def _accumulate_rir_batch(
-    rir: Tensor, sample: Tensor, amplitude: Tensor, cfg: ResolvedSimulationConfig
+    rir: Tensor,
+    sample: Tensor,
+    amplitude: Tensor,
+    cfg: ResolvedSimulationConfig,
+    *,
+    max_taps: int | None = None,
 ) -> None:
     """Accumulate fractional-delay contributions for all sources/mics."""
-    fn = _get_accumulate_fn(cfg, rir.device, amplitude.dtype, cfg.accumulate_chunk_size)
+    chunk_size = cfg.accumulate_chunk_size
+    if max_taps is not None:
+        taps_per_image = rir.shape[0] * rir.shape[1] * cfg.frac_delay_length
+        chunk_size = min(chunk_size, max(1, max_taps // taps_per_image))
+    fn = _get_accumulate_fn(cfg, rir.device, amplitude.dtype, chunk_size)
     return fn(rir, sample, amplitude)
 
 

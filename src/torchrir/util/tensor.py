@@ -126,14 +126,17 @@ def stable_vector_norm(
 ) -> Tensor:
     """Compute a Euclidean norm without squaring unscaled extreme values."""
 
+    norm, _, _ = _scaled_vector_norm(value, dim=dim)
+    return norm if keepdim else norm.squeeze(dim)
+
+
+def _scaled_vector_norm(value: Tensor, *, dim: int) -> tuple[Tensor, Tensor, Tensor]:
+    """Return the norm and its scaled operands for stable unit directions."""
     scale = torch.amax(torch.abs(value), dim=dim, keepdim=True)
     safe_scale = torch.where(scale == 0, torch.ones_like(scale), scale)
-    norm = scale * torch.linalg.vector_norm(
-        value / safe_scale,
-        dim=dim,
-        keepdim=True,
-    )
-    return norm if keepdim else norm.squeeze(dim)
+    scaled = value / safe_scale
+    scaled_norm = torch.linalg.vector_norm(scaled, dim=dim, keepdim=True)
+    return scale * scaled_norm, scaled, scaled_norm
 
 
 def extend_size(size: Tensor, dim: int) -> Tensor:

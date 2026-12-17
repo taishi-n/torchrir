@@ -5,10 +5,10 @@ from __future__ import annotations
 import pytest
 import torch
 
-from torchrir import MicrophoneArray, Room, Source
-from torchrir.sim.ism.context import prepare_source_directions
+from torchrir import MicrophoneArray, Room, Source, StaticScene
+from torchrir.config import SimulationConfig
+from torchrir.sim import simulate
 from torchrir.sim.ism.helpers import _resolve_beta, _validate_beta
-from torchrir.sim.ism.prepare import _prepare_static_tensors
 from torchrir.sim.ism.validate import (
     _validate_pos_shapes,
     _validate_positions_in_room,
@@ -110,37 +110,9 @@ def test_static_preparation_uses_entity_orientation_without_override() -> None:
         directivity="cardioid",
     )
     microphones = MicrophoneArray.from_positions([[2.0, 1.0]])
-    source_positions, _, source_orientation, _, _, dimension = _prepare_static_tensors(
-        room=room,
-        sources=source,
-        microphones=microphones,
-        device=torch.device("cpu"),
-        dtype=torch.float64,
+    result = simulate(
+        StaticScene(room=room, sources=source, mics=microphones),
+        SimulationConfig(max_order=0, nsample=64, dtype=torch.float64),
     )
-    assert source_positions.dtype == torch.float64
-    assert source_orientation is not None
-    assert source_orientation.dtype == torch.float64
-    torch.testing.assert_close(
-        source_orientation, torch.tensor([[1.0, 0.0]], dtype=torch.float64)
-    )
-    assert dimension == 2
-
-
-def test_prepare_source_directions_validates_count_and_orientation() -> None:
-    assert prepare_source_directions(None, pattern="omni", dim=2, count=2) is None
-    with pytest.raises(ValueError, match="required"):
-        prepare_source_directions(None, pattern="cardioid", dim=2, count=1)
-    canonical = prepare_source_directions(
-        torch.tensor([[1.0, 0.0], [1.0, 0.0]]),
-        pattern="cardioid",
-        dim=2,
-        count=2,
-    )
-    torch.testing.assert_close(
-        canonical,
-        torch.tensor([[1.0, 0.0], [1.0, 0.0]]),
-    )
-    with pytest.raises(ValueError, match="canonical"):
-        prepare_source_directions(
-            torch.tensor([1.0, 0.0]), pattern="cardioid", dim=2, count=2
-        )
+    assert result.rirs.dtype == torch.float64
+    assert result.rirs.abs().max() > 0

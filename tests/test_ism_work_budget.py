@@ -5,7 +5,10 @@ from typing import Any
 import pytest
 import torch
 
+from torchrir import DynamicScene, MicrophoneArray, Room, Source
 from torchrir.config import SimulationConfig, _resolve_simulation_config
+from torchrir.sim import simulate
+from torchrir.sim.ism import api
 from torchrir.sim.ism.accumulate import _accumulate_rir_batch
 
 
@@ -72,3 +75,32 @@ def test_wholly_late_paths_have_zero_gradients(use_lut: bool) -> None:
     assert not torch.count_nonzero(rir)
     for grad in torch.autograd.grad(rir.sum(), (samples, amplitudes)):
         assert not torch.count_nonzero(grad)
+
+
+@pytest.mark.numerical
+def test_frame_and_image_splits_bound_work_and_preserve_gradients(
+    tap_counts: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    room = Room.shoebox([4.0, 3.0], fs=8000, beta=[0.7] * 4)
+    src = torch.tensor([[[1.0 + i / 20, 1.1]] for i in range(7)], requires_grad=True)
+    mics = MicrophoneArray.from_positions([[2.0, 1.0], [2.4, 2.5]])
+    scene = DynamicScene(
+        room=room,
+        sources=Source.from_positions(src[0]),
+        mics=mics,
+        src_traj=src,
+        mic_traj=mics.positions.expand(7, -1, -1),
+    )
+    config = SimulationConfig(nsample=512, max_order=2, frac_delay_length=9)
+    reference = simulate(scene, config).rirs
+    (gradient,) = torch.autograd.grad(reference.square().sum(), src)
+    tap_counts.clear()
+    # Thirteen images per frame. Force incomplete final batches in both axes.
+    monkeypatch.setattr(api, "_MAX_GEOMETRY_PATHS", 3 * 2 * 13)
+    monkeypatch.setattr(api, "_MAX_ACCUMULATION_TAPS", 3 * 2 * 5 * 9)
+    actual = simulate(scene, config).rirs
+    assert max(tap_counts) <= 3 * 2 * 5 * 9
+    assert sum(tap_counts) == 7 * 2 * 13 * 9
+    torch.testing.assert_close(actual, reference, rtol=0, atol=0)
+    (actual_gradient,) = torch.autograd.grad(actual.square().sum(), src)
+    torch.testing.assert_close(actual_gradient, gradient)

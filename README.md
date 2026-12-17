@@ -386,8 +386,11 @@ device=...)` and pass it as the keyword-only `progress` argument to
 - `nb_img` is normalized to an immutable tuple whose length must match the room
   dimension.
 - Image-source indices are counted with checked integer arithmetic and streamed
-  in `image_chunk_size` batches; the simulation path does not materialize the
-  complete L1/rectangular index grid at once.
+  in batches of at most `image_chunk_size`. Rectangular grids also avoid
+  storing the individual coordinate ranges.
+- `image_chunk_size` and `accumulate_chunk_size` are upper bounds. The ISM
+  kernel may split frame and image batches further to limit the size of
+  geometry and fractional-delay tensors. The output retains every frame.
 - `Room.beta` wall order is `[x-low, x-high, y-low, y-high]` in 2D and adds
   `[z-low, z-high]` in 3D.
 - With `tmax`, the sample count is `ceil(tmax * fs)`. The resolved duration in

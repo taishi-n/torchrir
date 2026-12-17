@@ -264,10 +264,13 @@ broadcast; a flat 2D length-two value is never interpreted as two angles.
 Finite `float64` input is not assumed to make every naive intermediate finite.
 The ISM kernel scales image-source affine geometry before multiplication, uses
 max-absolute-value-scaled Euclidean norms for displacement and directivity, and
-evaluates the `fs / c` delay factor in bounded exponent steps. Static, batched,
-and dynamic contribution paths share this implementation. Image indices are
+evaluates the `fs / c` delay factor in bounded exponent steps. Static scenes
+use a single frame of the same geometry and accumulation kernel as dynamic
+scenes. Only static results drop this internal frame axis. Directional sources
+and microphones share each path's normalized displacement. Image indices are
 counted with checked integer arithmetic and streamed in bounded
-`image_chunk_size` batches rather than materializing a complete grid. Arrivals
+`image_chunk_size` batches. Rectangular grids recover each coordinate from
+its row number, with the last axis varying fastest. Arrivals
 outside the usable sample domain are masked before integer conversion, so
 they cannot wrap to a negative or unrelated RIR index. A final image position or
 attenuation that cannot be represented in the selected simulation dtype raises
@@ -281,6 +284,15 @@ outside the required ISM interval. The interval includes the diffuse
 crossfade when enabled. A late arrival still contributes any taps that
 overlap the interval. Geometry validation and zero-phase filter lengths use
 the full set of paths.
+
+Geometry batches limit the number of frame/source/microphone/image paths.
+Accumulation also accounts for the number of fractional-delay taps per path.
+Both limits allow at least one frame and one image. They bound individual
+work tensors, while the complete output and tensors retained for backward
+can still grow with the scene. MPS uses larger batches to reduce dispatch
+costs. When the RIR length plus the filter length is at most `2**30`, MPS
+can represent every contributing tap with a signed 32-bit index. Longer
+requests retain 64-bit indices. Invalid taps always contribute zero.
 
 With `use_lut=True`, a row of the fractional-delay table holds the
 Hann-windowed sinc values for all taps at one fractional offset. A second

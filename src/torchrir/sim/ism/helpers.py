@@ -7,8 +7,7 @@ from torch import Tensor
 
 from ...models import Room
 from ...util.acoustics import estimate_beta_from_t60
-from ...util.orientation import normalize_orientation
-from ...util.tensor import as_float_tensor, stable_vector_norm
+from ...util.tensor import as_float_tensor
 
 
 def _resolve_beta(
@@ -38,14 +37,3 @@ def _validate_beta(beta: Tensor, dim: int) -> Tensor:
     if beta.numel() != expected:
         raise ValueError(f"beta must have {expected} elements for {dim}D")
     return beta
-
-
-def _cos_between(vec: Tensor, orientation: Tensor) -> Tensor:
-    """Compute cosine between direction vectors and orientation."""
-    orientation = normalize_orientation(orientation)
-    scale = torch.amax(torch.abs(vec), dim=-1, keepdim=True)
-    if torch.any(scale == 0) or not torch.all(torch.isfinite(scale)):
-        raise ValueError("direction vectors must be finite and non-zero")
-    scaled = vec / scale
-    unit = scaled / stable_vector_norm(scaled, dim=-1, keepdim=True)
-    return torch.clamp(torch.sum(unit * orientation, dim=-1), -1.0, 1.0)

@@ -7,6 +7,7 @@ reflection gains, directivity, or fractional-delay accumulation.
 
 from __future__ import annotations
 
+from itertools import product
 import math
 from typing import Any, cast
 
@@ -23,18 +24,31 @@ from torchrir.sim import simulate
 from torchrir.sim.ism.accumulate import _accumulate_rir_batch, _filter_constants
 from torchrir.sim.ism.contributions import (
     _compute_image_contributions,
-    _compute_image_contributions_batch,
-    _compute_image_contributions_time_batch,
+    _path_geometry,
     _reflected_source_directions,
 )
 from torchrir.sim.ism.images import (
     _image_positions,
     _image_source_count,
-    _image_source_indices,
     _iter_image_source_index_chunks,
     _reflection_coefficients,
 )
-from torchrir.sim.ism.helpers import _cos_between
+
+
+def _image_source_indices(
+    max_order: int | None,
+    dim: int,
+    *,
+    device: torch.device,
+    nb_img: tuple[int, ...] | None = None,
+) -> torch.Tensor:
+    return torch.cat(
+        tuple(
+            _iter_image_source_index_chunks(
+                max_order, dim, device=device, nb_img=nb_img, chunk_size=256
+            )
+        )
+    )
 
 
 def _resolved_accumulation_config(
@@ -81,12 +95,18 @@ def test_image_source_indices_form_integer_l1_ball(
 
 
 @pytest.mark.numerical
-def test_nb_img_generates_complete_rectangular_index_grid() -> None:
-    indices = _image_source_indices(
-        None, 3, device=torch.device("cpu"), nb_img=(1, 2, 0)
+@pytest.mark.parametrize("nb_img", [(0, 0), (2, 1), (1, 2, 0), (0, 1, 3), (1, 1, 1)])
+def test_nb_img_generates_complete_rectangular_index_grid(
+    nb_img: tuple[int, ...],
+) -> None:
+    chunks = tuple(
+        _iter_image_source_index_chunks(
+            None, len(nb_img), device=torch.device("cpu"), nb_img=nb_img, chunk_size=4
+        )
     )
-    expected = {(x, y, 0) for x in range(-1, 2) for y in range(-2, 3)}
-    assert {tuple(row.tolist()) for row in indices} == expected
+    expected = list(product(*(range(-n, n + 1) for n in nb_img)))
+    assert all(0 < len(chunk) <= 4 for chunk in chunks)
+    torch.testing.assert_close(torch.cat(chunks), torch.tensor(expected))
 
 
 @pytest.mark.numerical
@@ -155,7 +175,9 @@ def test_image_source_indices_stream_in_bounded_chunks() -> None:
     assert all(0 < chunk.shape[0] <= 7 for chunk in chunks)
     torch.testing.assert_close(
         torch.cat(chunks),
-        _image_source_indices(2, 3, device=torch.device("cpu")),
+        torch.tensor(
+            [row for row in product(range(-2, 3), repeat=3) if sum(map(abs, row)) <= 2]
+        ),
     )
 
 
@@ -210,9 +232,9 @@ def test_path_delays_and_attenuation_match_analytic_values() -> None:
     assert room.beta is not None
     reflection = _reflection_coefficients(indices, room.beta)
 
-    sample, attenuation = _compute_image_contributions_batch(
-        source,
-        microphone,
+    sample, attenuation = _compute_image_contributions(
+        source.unsqueeze(0),
+        microphone.unsqueeze(0),
         room.size,
         indices,
         reflection,
@@ -225,10 +247,10 @@ def test_path_delays_and_attenuation_match_analytic_values() -> None:
 
     # Direct, x-low reflection, x-high reflection: distances 4, 8, and 12 m.
     torch.testing.assert_close(
-        sample[0, 0], torch.tensor([8.0, 16.0, 24.0], dtype=torch.float64)
+        sample[0, 0, 0], torch.tensor([8.0, 16.0, 24.0], dtype=torch.float64)
     )
     torch.testing.assert_close(
-        attenuation[0, 0],
+        attenuation[0, 0, 0],
         torch.tensor([1 / 4, 0.2 / 8, 0.3 / 12], dtype=torch.float64),
         rtol=1e-14,
         atol=0,
@@ -236,7 +258,7 @@ def test_path_delays_and_attenuation_match_analytic_values() -> None:
 
 
 @pytest.mark.numerical
-def test_extreme_finite_image_geometry_is_stable_in_all_contribution_paths() -> None:
+def test_extreme_finite_image_geometry_matches_analytic_paths() -> None:
     room = Room.shoebox(
         [1.0e308, 1.0e308],
         fs=1.0,
@@ -271,31 +293,7 @@ def test_extreme_finite_image_geometry_is_stable_in_all_contribution_paths() -> 
         dtype=torch.float64,
     )
 
-    single = _compute_image_contributions(
-        source[0],
-        microphone,
-        room.size,
-        indices,
-        reflection,
-        room,
-        src_pattern="omni",
-        mic_pattern="omni",
-        src_dir=None,
-        mic_dir=None,
-    )
-    batch = _compute_image_contributions_batch(
-        source,
-        microphone,
-        room.size,
-        indices,
-        reflection,
-        room,
-        src_pattern="omni",
-        mic_pattern="omni",
-        src_dirs=None,
-        mic_dir=None,
-    )
-    time_batch = _compute_image_contributions_time_batch(
+    sample, attenuation = _compute_image_contributions(
         source.unsqueeze(0).expand(2, -1, -1),
         microphone.unsqueeze(0).expand(2, -1, -1),
         room.size,
@@ -308,23 +306,16 @@ def test_extreme_finite_image_geometry_is_stable_in_all_contribution_paths() -> 
         mic_dir=None,
     )
 
-    for samples, attenuation in (single, (batch[0][0], batch[1][0])):
-        assert torch.all(torch.isfinite(samples))
-        assert torch.all(torch.isfinite(attenuation))
-        torch.testing.assert_close(samples[0], expected_samples, rtol=1.0e-15, atol=0.0)
-        torch.testing.assert_close(
-            attenuation[0], expected_attenuation, rtol=1.0e-15, atol=0.0
-        )
     torch.testing.assert_close(
-        time_batch[0],
-        batch[0].unsqueeze(0).expand(2, -1, -1, -1),
-        rtol=0.0,
+        sample,
+        expected_samples.expand(2, 1, 1, 2),
+        rtol=1.0e-15,
         atol=0.0,
     )
     torch.testing.assert_close(
-        time_batch[1],
-        batch[1].unsqueeze(0).expand(2, -1, -1, -1),
-        rtol=0.0,
+        attenuation,
+        expected_attenuation.expand(2, 1, 1, 2),
+        rtol=1.0e-15,
         atol=0.0,
     )
 
@@ -338,9 +329,9 @@ def test_extreme_finite_delay_scaling_avoids_division_overflow() -> None:
         beta=[1.0] * 4,
         dtype=torch.float64,
     )
-    sample, attenuation = _compute_image_contributions_batch(
-        torch.tensor([[5.0e29, 5.0e29]], dtype=torch.float64),
-        torch.tensor([[1.5e30, 5.0e29]], dtype=torch.float64),
+    sample, attenuation = _compute_image_contributions(
+        torch.tensor([[[5.0e29, 5.0e29]]], dtype=torch.float64),
+        torch.tensor([[[1.5e30, 5.0e29]]], dtype=torch.float64),
         room.size,
         torch.zeros((1, 2), dtype=torch.int64),
         torch.ones(1, dtype=torch.float64),
@@ -353,30 +344,30 @@ def test_extreme_finite_delay_scaling_avoids_division_overflow() -> None:
 
     torch.testing.assert_close(
         sample,
-        torch.tensor([[[1.0e18]]], dtype=torch.float64),
+        torch.tensor([[[[1.0e18]]]], dtype=torch.float64),
         rtol=1.0e-15,
         atol=0.0,
     )
     torch.testing.assert_close(
         attenuation,
-        torch.tensor([[[1.0e-30]]], dtype=torch.float64),
+        torch.tensor([[[[1.0e-30]]]], dtype=torch.float64),
         rtol=1.0e-15,
         atol=0.0,
     )
 
 
-def test_cos_between_stably_normalizes_extreme_finite_vectors() -> None:
-    cosine = _cos_between(
-        torch.tensor([[1.0e308, 1.0e308]], dtype=torch.float64),
-        torch.tensor([[1.0, 0.0]], dtype=torch.float64),
+def test_path_geometry_stably_normalizes_extreme_finite_vectors() -> None:
+    distance, direction = _path_geometry(
+        torch.tensor([[1.0e308, 1.0e308]], dtype=torch.float64), directional=True
     )
-
+    assert direction is not None
     torch.testing.assert_close(
-        cosine,
-        torch.tensor([2.0**-0.5], dtype=torch.float64),
+        direction,
+        torch.full((1, 2), 2.0**-0.5, dtype=torch.float64),
         rtol=1.0e-15,
         atol=0.0,
     )
+    assert distance.item() == pytest.approx(math.hypot(1.0e308, 1.0e308))
 
 
 @pytest.mark.numerical
@@ -411,58 +402,44 @@ def test_reflected_source_directivity_matches_analytic_back_gain(
     source_direction = torch.tensor([0.0, 1.0, 0.0])
 
     _, attenuation = _compute_image_contributions(
-        source,
-        microphone,
+        source[None, None],
+        microphone[None],
         room.size,
         indices,
         reflection,
         room,
         src_pattern=pattern,
         mic_pattern="omni",
-        src_dir=source_direction,
+        src_dirs=source_direction[None],
         mic_dir=None,
     )
     assert attenuation.item() == pytest.approx(back_gain / 10.0, abs=1e-7)
 
 
 @pytest.mark.numerical
-def test_reflected_source_directivity_is_consistent_in_all_batch_paths() -> None:
-    room = Room.shoebox([10.0, 10.0, 10.0], fs=343.0, c=343.0, beta=[1.0] * 6)
-    source = torch.tensor([[5.0, 2.0, 5.0]])
-    microphone = torch.tensor([[5.0, 8.0, 5.0]])
-    indices = torch.tensor([[0, -1, 0]])
-    reflection = torch.ones(1)
-    direction = torch.tensor([[0.0, 1.0, 0.0]])
-
-    _, static_attenuation = _compute_image_contributions_batch(
-        source,
-        microphone,
-        room.size,
-        indices,
-        reflection,
-        room,
-        src_pattern="cardioid",
-        mic_pattern="omni",
-        src_dirs=direction,
-        mic_dir=None,
+@pytest.mark.parametrize("frames", [1, 3])
+def test_directional_static_and_repeated_dynamic_frames_match(frames: int) -> None:
+    room = Room.shoebox([10.0, 10.0, 10.0], fs=343.0, c=343.0, beta=[0.8] * 6)
+    sources = Source.from_positions(
+        [[5.0, 2.0, 5.0]], directivity="cardioid", orientation=[0.0, 1.0, 0.0]
     )
-    _, dynamic_attenuation = _compute_image_contributions_time_batch(
-        source.unsqueeze(0).repeat(2, 1, 1),
-        microphone.unsqueeze(0).repeat(2, 1, 1),
-        room.size,
-        indices,
-        reflection,
-        room,
-        src_pattern="cardioid",
-        mic_pattern="omni",
-        src_dirs=direction,
-        mic_dir=None,
+    mics = MicrophoneArray.from_positions(
+        [[5.0, 8.0, 5.0]], directivity="bidir", orientation=[0.0, -1.0, 0.0]
     )
-
-    torch.testing.assert_close(static_attenuation, torch.zeros_like(static_attenuation))
-    torch.testing.assert_close(
-        dynamic_attenuation, torch.zeros_like(dynamic_attenuation)
+    config = SimulationConfig(max_order=1, nsample=64, frac_delay_length=1)
+    static = simulate(StaticScene(room=room, sources=sources, mics=mics), config).rirs
+    scene = DynamicScene(
+        room=room,
+        sources=sources,
+        mics=mics,
+        src_traj=sources.positions.expand(frames, -1, -1),
+        mic_traj=mics.positions.expand(frames, -1, -1),
     )
+    dynamic = simulate(scene, config).rirs
+    assert static.shape == (1, 1, 64)
+    assert dynamic.shape == (frames, 1, 1, 64)
+    torch.testing.assert_close(dynamic, static.expand_as(dynamic))
+    assert static[0, 0, 6].item() == pytest.approx(1 / 6)
 
 
 @pytest.mark.numerical
@@ -480,20 +457,8 @@ def test_single_source_contributions_broadcast_per_microphone_directions() -> No
     )
 
     samples, attenuation = _compute_image_contributions(
-        source,
-        microphones,
-        room.size,
-        indices,
-        reflection,
-        room,
-        src_pattern="omni",
-        mic_pattern="cardioid",
-        src_dir=None,
-        mic_dir=microphone_directions,
-    )
-    batch_samples, batch_attenuation = _compute_image_contributions_batch(
-        source.unsqueeze(0),
-        microphones,
+        source[None, None],
+        microphones[None],
         room.size,
         indices,
         reflection,
@@ -503,9 +468,14 @@ def test_single_source_contributions_broadcast_per_microphone_directions() -> No
         src_dirs=None,
         mic_dir=microphone_directions,
     )
-
-    torch.testing.assert_close(samples, batch_samples[0], rtol=0, atol=0)
-    torch.testing.assert_close(attenuation, batch_attenuation[0], rtol=0, atol=0)
+    far = math.hypot(16, 3)
+    distances = torch.tensor([[4, 8, 12], [3, 5, far]], dtype=torch.float64)
+    gains = torch.tensor(
+        [[1, 0.2, 0], [1, 0.2 * (1 + 3 / 5) / 2, 0.3 * (1 + 3 / far) / 2]],
+        dtype=torch.float64,
+    )
+    torch.testing.assert_close(samples[0, 0], 2 * distances)
+    torch.testing.assert_close(attenuation[0, 0], gains / distances)
 
 
 def _fractional_delay_reference(
