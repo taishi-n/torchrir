@@ -16,7 +16,6 @@ import urllib.request
 from ._archive import (
     cleanup_stale_temporary_directories,
     managed_temporary_directory,
-    open_regular_file_below,
 )
 from ._filesystem import (
     exchange_entries,
@@ -256,16 +255,6 @@ def download_temporary_prefix(destination: Path) -> str:
     """Return the reserved workspace prefix for one archive destination."""
 
     return f".{destination.name}.torchrir-download."
-
-
-def file_matches_digest(path: Path, *, algorithm: str, expected_digest: str) -> bool:
-    """Return whether a local file has the expected digest."""
-
-    digest = hashlib.new(algorithm, usedforsecurity=False)
-    with open_regular_file_below(path, root=path.parent) as (file, _):
-        for chunk in iter(lambda: file.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest() == expected_digest
 
 
 def _open_url(url: str, *, timeout: float):

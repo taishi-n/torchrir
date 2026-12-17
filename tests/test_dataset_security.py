@@ -8,7 +8,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Literal
 
 import pytest
 
@@ -28,9 +28,8 @@ from torchrir.datasets._locking import dataset_write_lock
 from torchrir.datasets.cmu_arctic import (
     ARCHIVE_SHA256,
     VALID_SPEAKERS,
-    _has_sha256,
 )
-from torchrir.datasets.librispeech import ARCHIVE_MD5, VALID_SUBSETS, _has_md5
+from torchrir.datasets.librispeech import ARCHIVE_MD5, VALID_SUBSETS
 
 
 EXPECTED_CMU_SHA256 = {
@@ -610,17 +609,22 @@ def test_open_regular_file_below_does_not_translate_consumer_oserror(
     assert caught.value is mismatch
 
 
-def test_open_verified_tar_preserves_digest_mismatch_type(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "algorithm, mode, size", [("sha256", "r:bz2", 64), ("md5", "r:gz", 32)]
+)
+def test_open_verified_tar_preserves_digest_mismatch_type(
+    tmp_path: Path, algorithm: str, mode: Literal["r:bz2", "r:gz"], size: int
+) -> None:
     archive = tmp_path / "archive.tar.gz"
     archive.write_bytes(b"invalid")
 
-    with pytest.raises(archive_utils.ArchiveDigestMismatch):
+    with pytest.raises(archive_utils.ArchiveDigestMismatch, match=algorithm.upper()):
         with archive_utils.open_verified_tar(
             archive,
             root=tmp_path,
-            algorithm="sha256",
-            expected_digest="0" * 64,
-            mode="r:gz",
+            algorithm=algorithm,
+            expected_digest="0" * size,
+            mode=mode,
         ):
             pytest.fail("an invalid digest must fail before tar parsing")
 
@@ -1148,32 +1152,20 @@ def test_staged_publication_recovers_only_owned_stale_initialization_workspaces(
     assert str(stale["symlink"]) in caplog.text
 
 
-def test_cmu_arctic_has_pinned_sha256_for_every_speaker(tmp_path: Path) -> None:
+def test_cmu_arctic_has_pinned_sha256_for_every_speaker() -> None:
     assert ARCHIVE_SHA256 == EXPECTED_CMU_SHA256
     assert ARCHIVE_SHA256.keys() == VALID_SPEAKERS
     assert all(
         len(value) == 64 and int(value, 16) >= 0 for value in ARCHIVE_SHA256.values()
     )
 
-    archive = tmp_path / "archive"
-    archive.write_bytes(b"verified content")
-    expected = hashlib.sha256(b"verified content").hexdigest()
-    assert _has_sha256(archive, expected)
-    assert not _has_sha256(archive, "0" * 64)
 
-
-def test_librispeech_has_pinned_md5_for_every_subset(tmp_path: Path) -> None:
+def test_librispeech_has_pinned_md5_for_every_subset() -> None:
     assert ARCHIVE_MD5 == EXPECTED_LIBRISPEECH_MD5
     assert ARCHIVE_MD5.keys() == VALID_SUBSETS
     assert all(
         len(value) == 32 and int(value, 16) >= 0 for value in ARCHIVE_MD5.values()
     )
-
-    archive = tmp_path / "archive"
-    archive.write_bytes(b"verified content")
-    expected = hashlib.md5(b"verified content", usedforsecurity=False).hexdigest()
-    assert _has_md5(archive, expected)
-    assert not _has_md5(archive, "0" * 32)
 
 
 @pytest.mark.parametrize(
@@ -1668,7 +1660,7 @@ def test_verified_download_restores_racing_replacement_during_atomic_swap(
 def _archive_case(
     tmp_path: Path,
     kind: str,
-) -> tuple[Any, Path, Callable[[], object], str, str]:
+) -> tuple[Any, Path, Callable[[], object], str]:
     if kind == "cmu":
         archive = tmp_path / "ARCTIC" / "cmu_us_bdl_arctic.tar.bz2"
 
@@ -1683,7 +1675,6 @@ def _archive_case(
             cmu_arctic,
             archive,
             cmu_constructor,
-            "_has_sha256",
             "_extract_cmu_archive_staged",
         )
     archive = tmp_path / "dev-clean.tar.gz"
@@ -1699,7 +1690,6 @@ def _archive_case(
         librispeech,
         archive,
         libri_constructor,
-        "_has_md5",
         "_extract_librispeech_archive_staged",
     )
 
@@ -1728,7 +1718,7 @@ def test_dataset_constructor_recovers_only_owned_stale_temporary_workspaces(
     caplog: pytest.LogCaptureFixture,
     kind: str,
 ) -> None:
-    module, archive, constructor, _, extract_name = _archive_case(tmp_path, kind)
+    module, archive, constructor, extract_name = _archive_case(tmp_path, kind)
     if kind == "cmu":
         target = tmp_path / "ARCTIC" / "cmu_us_bdl_arctic"
         (target / "etc").mkdir(parents=True)
@@ -1789,7 +1779,7 @@ def test_dataset_download_serializes_concurrent_writers_and_rechecks_ready(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
-    module, archive, constructor, _, extract_name = _archive_case(
+    module, archive, constructor, extract_name = _archive_case(
         tmp_path,
         kind,
     )
@@ -1873,7 +1863,7 @@ def test_dataset_constructor_cleans_completed_interrupted_transaction(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
-    module, _, constructor, _, _ = _archive_case(tmp_path, kind)
+    module, _, constructor, _ = _archive_case(tmp_path, kind)
     if kind == "cmu":
         target = tmp_path / "ARCTIC" / "cmu_us_bdl_arctic"
         (target / "etc").mkdir(parents=True)
@@ -1920,7 +1910,7 @@ def test_verified_archive_extraction_failure_is_not_redownloaded(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
-    module, archive, constructor, _, extract = _archive_case(
+    module, archive, constructor, extract = _archive_case(
         tmp_path,
         kind,
     )
@@ -1951,7 +1941,7 @@ def test_cached_archive_must_be_a_regular_file(
     tmp_path: Path,
     kind: str,
 ) -> None:
-    _, archive, constructor, _, _ = _archive_case(tmp_path, kind)
+    _, archive, constructor, _ = _archive_case(tmp_path, kind)
     archive.mkdir(parents=True)
 
     with pytest.raises(ValueError, match="regular file"):
@@ -1964,7 +1954,7 @@ def test_cached_archive_symlink_is_preserved_until_verified_replacement(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
-    module, archive, constructor, _, _ = _archive_case(tmp_path, kind)
+    module, archive, constructor, _ = _archive_case(tmp_path, kind)
     archive.parent.mkdir(parents=True, exist_ok=True)
     outside = tmp_path / "outside-archive"
     outside.write_bytes(b"external")
@@ -2033,7 +2023,7 @@ def test_verified_archive_is_extracted_from_same_file_after_path_swap(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
-    module, archive, constructor, _, _ = _archive_case(tmp_path, kind)
+    module, archive, constructor, _ = _archive_case(tmp_path, kind)
     archive.parent.mkdir(parents=True, exist_ok=True)
     replacement = archive.parent / f"malicious-{archive.name}"
     if kind == "cmu":

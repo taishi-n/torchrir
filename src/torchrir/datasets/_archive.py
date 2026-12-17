@@ -258,6 +258,33 @@ def extraction_temporary_prefix(target: Path) -> str:
     return f".{target.name}.torchrir-extract."
 
 
+@contextmanager
+def staged_extraction(
+    path: Path,
+    *,
+    root: Path,
+    target: Path,
+    algorithm: str,
+    expected_digest: str,
+    mode: Literal["r:gz", "r:bz2"],
+) -> Iterator[Path]:
+    """Extract a verified archive below an owned workspace for staged validation."""
+    with managed_temporary_directory(
+        parent=root, prefix=extraction_temporary_prefix(target)
+    ) as workspace:
+        payload = workspace / "payload"
+        payload.mkdir()
+        with open_verified_tar(
+            path,
+            root=root,
+            algorithm=algorithm,
+            expected_digest=expected_digest,
+            mode=mode,
+        ) as archive:
+            safe_extractall(archive, payload)
+        yield payload
+
+
 def cleanup_stale_extraction_directories(*, parent: Path, target: Path) -> None:
     """Remove owned extraction workspaces under a dataset writer lock."""
 

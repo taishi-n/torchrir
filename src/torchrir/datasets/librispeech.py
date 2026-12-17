@@ -15,21 +15,17 @@ from .attribution import DatasetAttribution, attribution_for
 from ._archive import (
     cleanup_stale_extraction_directories,
     extract_or_download_archive,
-    extraction_temporary_prefix,
     is_regular_file_below,
-    managed_temporary_directory,
     open_regular_file_below,
-    open_verified_tar,
     publish_staged_directory,
     recover_staged_publication,
-    safe_extractall,
+    staged_extraction,
 )
 from .base import BaseDataset
 from ._download import (
     DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_SECONDS,
     DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
     cleanup_stale_download_directories,
-    file_matches_digest,
     retry_download,
     stream_verified_download,
 )
@@ -322,10 +318,6 @@ def _stream_download(
     )
 
 
-def _has_md5(path: Path, expected: str) -> bool:
-    return file_matches_digest(path, algorithm="md5", expected_digest=expected)
-
-
 def _librispeech_subset_ready(subset_dir: Path) -> bool:
     if subset_dir.is_symlink() or not subset_dir.is_dir():
         return False
@@ -403,20 +395,14 @@ def _extract_librispeech_archive_staged(
     subset_dir: Path,
     md5: str,
 ) -> None:
-    with managed_temporary_directory(
-        parent=root,
-        prefix=extraction_temporary_prefix(subset_dir),
-    ) as workspace:
-        staging_root = workspace / "payload"
-        staging_root.mkdir()
-        with open_verified_tar(
-            archive_path,
-            root=root,
-            algorithm="md5",
-            expected_digest=md5,
-            mode="r:gz",
-        ) as tar:
-            safe_extractall(tar, staging_root)
+    with staged_extraction(
+        archive_path,
+        root=root,
+        target=subset_dir,
+        algorithm="md5",
+        expected_digest=md5,
+        mode="r:gz",
+    ) as staging_root:
         staged_subset = staging_root / "LibriSpeech" / subset_dir.name
         if not _librispeech_subset_ready(staged_subset):
             raise ValueError("LibriSpeech archive contains an incomplete subset tree")

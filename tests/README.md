@@ -76,7 +76,8 @@ correctness for simulation or convolution kernels.
 - `test_outputs_logging.py` checks schema and output contracts, including
   overflow-resistant microphone centers, pair distances, and DOA for extreme
   finite coordinates.
-- `test_dataset_security.py` checks descriptor-relative no-symlink reads,
+- `test_dataset_security.py` checks both corpus digests and archive formats
+  through the verified extraction path, descriptor-relative no-symlink reads,
   transfer deadlines and byte limits, exact `Content-Length`, atomic
   no-replace/exchange races, lock deadlines, manifest identity recovery, and
   preservation of third-party entries. These filesystem cases require Linux or

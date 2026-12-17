@@ -15,21 +15,17 @@ from .attribution import DatasetAttribution, attribution_for
 from ._archive import (
     cleanup_stale_extraction_directories,
     extract_or_download_archive,
-    extraction_temporary_prefix,
     is_regular_file_below,
-    managed_temporary_directory,
     open_regular_file_below,
-    open_verified_tar,
     publish_staged_directory,
     recover_staged_publication,
-    safe_extractall,
+    staged_extraction,
 )
 from .base import BaseDataset
 from ._download import (
     DEFAULT_DOWNLOAD_TOTAL_TIMEOUT_SECONDS,
     DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
     cleanup_stale_download_directories,
-    file_matches_digest,
     retry_download,
     stream_verified_download,
 )
@@ -313,10 +309,6 @@ def _stream_download(
     )
 
 
-def _has_sha256(path: Path, expected: str) -> bool:
-    return file_matches_digest(path, algorithm="sha256", expected_digest=expected)
-
-
 def _cmu_dataset_ready(dataset_dir: Path) -> bool:
     text_path = dataset_dir / "etc" / "txt.done.data"
     audio_dir = dataset_dir / "wav"
@@ -357,20 +349,14 @@ def _extract_cmu_archive_staged(
     dataset_dir: Path,
     sha256: str,
 ) -> None:
-    with managed_temporary_directory(
-        parent=base_dir,
-        prefix=extraction_temporary_prefix(dataset_dir),
-    ) as workspace:
-        staging_root = workspace / "payload"
-        staging_root.mkdir()
-        with open_verified_tar(
-            archive_path,
-            root=base_dir,
-            algorithm="sha256",
-            expected_digest=sha256,
-            mode="r:bz2",
-        ) as tar:
-            safe_extractall(tar, staging_root)
+    with staged_extraction(
+        archive_path,
+        root=base_dir,
+        target=dataset_dir,
+        algorithm="sha256",
+        expected_digest=sha256,
+        mode="r:bz2",
+    ) as staging_root:
         staged_dataset = staging_root / dataset_dir.name
         if not _cmu_dataset_ready(staged_dataset):
             raise ValueError("CMU ARCTIC archive contains an incomplete dataset tree")
