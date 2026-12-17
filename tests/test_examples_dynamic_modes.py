@@ -68,6 +68,7 @@ def _call_name(call: ast.Call) -> str | None:
         ("examples/dynamic_mic.py", "main", ["observation"]),
         ("examples/build_dynamic_dataset.py", "main", ["emission"]),
         ("examples/getting_started.py", None, ["emission"]),
+        ("examples/pyroomacoustics_dynamic.py", None, ["emission"]),
     ],
 )
 def test_dynamic_examples_use_motion_appropriate_time_convention(
@@ -91,6 +92,7 @@ def test_dynamic_examples_use_motion_appropriate_time_convention(
         "examples/dynamic_mic.py",
         "examples/build_dynamic_dataset.py",
         "examples/getting_started.py",
+        "examples/pyroomacoustics_dynamic.py",
     ],
 )
 def test_dynamic_examples_derive_trajectory_grid_from_exact_schedule(

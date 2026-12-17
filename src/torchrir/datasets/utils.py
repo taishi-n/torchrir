@@ -8,7 +8,7 @@ import random
 
 import torch
 
-from .base import BaseDataset, SentenceLike, _validate_sample_rate
+from .base import BaseDataset, _validate_sample_rate
 from ..util._dtypes import validate_supported_float_tensor
 from ..util._scalars import normalize_finite_real
 
@@ -83,56 +83,19 @@ def load_dataset_sources(
     signals: list[torch.Tensor] = []
     info: list[tuple[str, list[str]]] = []
     fs: int | None = None
-    target_samples: int | None = None
-    common_dtype: torch.dtype | None = None
-    common_device: torch.device | None = None
 
     for speaker in selected_speakers:
         dataset = dataset_factory(speaker)
         if not isinstance(dataset, BaseDataset):
             raise TypeError("dataset_factory must return a BaseDataset")
-        sentences: Sequence[SentenceLike] = dataset.available_sentences()
-        if not sentences:
+        catalog = [s.utterance_id for s in dataset.available_sentences()]
+        if not catalog:
             raise RuntimeError(f"no sentences found for speaker {speaker}")
-
-        utterance_ids: list[str] = []
-        segments: list[torch.Tensor] = []
-        total = 0
-        sentences = list(sentences)
-        rng.shuffle(sentences)
-        idx = 0
-
-        while target_samples is None or total < target_samples:
-            if idx >= len(sentences):
-                rng.shuffle(sentences)
-                idx = 0
-            sentence = sentences[idx]
-            idx += 1
-            audio, sample_rate = dataset.load_audio(sentence.utterance_id)
-            _validate_loaded_audio(audio, sample_rate)
-            if fs is None:
-                fs = sample_rate
-                target_samples = _ceil_dataset_sample_count(duration, fs)
-                common_dtype = audio.dtype
-                common_device = audio.device
-            elif sample_rate != fs:
-                raise ValueError(
-                    f"sample rate mismatch: expected {fs}, got {sample_rate} for {speaker}"
-                )
-            if audio.dtype != common_dtype:
-                raise ValueError(
-                    "audio dtype must be consistent across dataset sources"
-                )
-            if audio.device != common_device:
-                raise ValueError(
-                    "audio device must be consistent across dataset sources"
-                )
-            segments.append(audio)
-            utterance_ids.append(sentence.utterance_id)
-            total += int(audio.shape[0])
-
-        assert target_samples is not None
-        signal = torch.cat(segments, dim=0)[:target_samples]
+        signal, fs, utterance_ids = _load_fixed_length_signal(
+            dataset, catalog, duration_s=duration, sample_rate=fs, rng=rng
+        )
+        if signals:
+            _check_audio_layout(signal, signals[0])
         signals.append(signal)
         info.append((speaker, utterance_ids))
 
@@ -140,6 +103,53 @@ def load_dataset_sources(
     if fs is None:
         raise RuntimeError("no audio loaded from dataset sources")
     return stacked, int(fs), info
+
+
+def _check_audio_layout(audio: torch.Tensor, reference: torch.Tensor) -> None:
+    if audio.dtype != reference.dtype:
+        raise ValueError("audio dtype must be consistent across dataset sources")
+    if audio.device != reference.device:
+        raise ValueError("audio device must be consistent across dataset sources")
+
+
+def _load_fixed_length_signal(
+    dataset: BaseDataset,
+    catalog: Sequence[str],
+    *,
+    duration_s: float,
+    sample_rate: int | None,
+    rng: random.Random,
+) -> tuple[torch.Tensor, int, list[str]]:
+    """Cycle over fresh shuffles of one speaker's utterances until ready."""
+    order = list(catalog)
+    if not order:
+        raise RuntimeError("no utterances available for selected speaker")
+    selected: list[str] = []
+    segments: list[torch.Tensor] = []
+    target: int | None = None
+    total = 0
+    while True:
+        rng.shuffle(order)
+        for utterance_id in order:
+            audio, rate = dataset.load_audio(utterance_id)
+            _validate_loaded_audio(audio, rate)
+            if sample_rate is None:
+                sample_rate = rate
+            elif rate != sample_rate:
+                raise ValueError(
+                    f"sample rate mismatch while loading utterance {utterance_id}: "
+                    f"expected {sample_rate}, got {rate}"
+                )
+            if target is None:
+                target = _ceil_dataset_sample_count(duration_s, sample_rate)
+            if segments:
+                _check_audio_layout(audio, segments[0])
+            segments.append(audio)
+            selected.append(utterance_id)
+            total += audio.numel()
+            if total >= target:
+                signal = segments[0] if len(segments) == 1 else torch.cat(segments)
+                return signal[:target], sample_rate, selected
 
 
 def _validate_positive_integer(value: object, *, name: str) -> None:

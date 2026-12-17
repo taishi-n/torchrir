@@ -35,13 +35,13 @@ from ._archive import (
 from ._locking import dataset_write_lock
 from .cmu_arctic import CmuArcticDataset
 from .dynamic_builder import DynamicCmuArcticBuildConfig, DynamicDatasetBuildResult
-from .utils import _ceil_dataset_sample_count, _validate_loaded_audio
+from .utils import _ceil_dataset_sample_count, _load_fixed_length_signal
 from ..config import SimulationConfig
 from ..geometry import polyhedron_array
 from ..io import save_result_metadata
 from ..logging import _validate_info_logger
-from ..models import DynamicScene, MicrophoneArray, Room, Source
-from ..signal import DynamicConvolver, FrameSchedule
+from ..models import DynamicScene, MicrophoneArray, RIRResult, Room, Source, StaticScene
+from ..signal import DynamicConvolver, FrameSchedule, convolve_rir
 from ..sim import simulate
 from ..viz import save_scene_layout_images, save_scene_videos
 
@@ -413,44 +413,41 @@ def _build_layout_annotation_lines(
     ]
 
 
-def _load_fixed_length_signal(
-    dataset: CmuArcticDataset,
-    *,
-    target_samples: int,
-    expected_sample_rate: int,
-    rng_py: random.Random,
-) -> tuple[torch.Tensor, list[str]]:
-    sentences = list(dataset.available_sentences())
-    if not sentences:
-        raise RuntimeError("No sentences available in selected speaker dataset")
-
-    utterance_ids: list[str] = []
-    chunks: list[torch.Tensor] = []
-    total = 0
-    local = list(sentences)
-    rng_py.shuffle(local)
-    idx = 0
-
-    while total < target_samples:
-        if idx >= len(local):
-            rng_py.shuffle(local)
-            idx = 0
-        sentence = local[idx]
-        idx += 1
-        waveform, sample_rate = dataset.load_audio(sentence.utterance_id)
-        _validate_loaded_audio(waveform, sample_rate)
-        if sample_rate != expected_sample_rate:
-            raise ValueError(
-                "sample rate mismatch while loading utterance "
-                f"{sentence.utterance_id}: expected {expected_sample_rate}, "
-                f"got {sample_rate}"
-            )
-        chunks.append(waveform)
-        utterance_ids.append(sentence.utterance_id)
-        total += int(chunks[-1].numel())
-
-    signal = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=0)
-    return signal[:target_samples], utterance_ids
+def _simulate_builder_scene(scene: DynamicScene, config: SimulationConfig) -> RIRResult:
+    """Reuse stationary runs in the builder's fixed-mic, omnidirectional scenes."""
+    trajectory = scene.src_traj
+    if config.tdiff is None:
+        # Group positions in source-major order so stationary sources need
+        # just one image calculation even while other sources are moving.
+        positions, inverse = torch.unique_consecutive(
+            trajectory.transpose(0, 1).flatten(0, 1), dim=0, return_inverse=True
+        )
+        if len(positions) == inverse.numel():
+            return simulate(scene, config)
+        compact = StaticScene(
+            room=scene.room, sources=Source.from_positions(positions), mics=scene.mics
+        )
+        inverse = inverse.view(trajectory.shape[1], trajectory.shape[0]).T
+    else:
+        # Diffuse carriers depend on the original source and microphone IDs.
+        positions, inverse = torch.unique_consecutive(
+            trajectory, dim=0, return_inverse=True
+        )
+        if len(positions) == len(trajectory):
+            return simulate(scene, config)
+        compact = DynamicScene(
+            room=scene.room,
+            sources=scene.sources,
+            mics=scene.mics,
+            src_traj=positions,
+            mic_traj=scene.mic_traj[: len(positions)],
+        )
+    result = simulate(compact, config)
+    return RIRResult(
+        scene=scene,
+        config=result.config,
+        rirs=result.rirs[inverse.to(result.rirs.device)],
+    )
 
 
 def _normalize_sources(
@@ -614,15 +611,15 @@ def _build_dynamic_cmu_arctic_in_place(
     rng = np.random.default_rng(seed)
     rng_py = random.Random(seed)
 
-    dataset_cache: dict[str, CmuArcticDataset] = {}
+    dataset_cache: dict[str, tuple[CmuArcticDataset, tuple[str, ...]]] = {}
     sample_rate: int | None = None
     for speaker in speakers_list:
         ds = CmuArcticDataset(root=cmu_root, speaker=speaker, download=download_cmu)
-        dataset_cache[speaker] = ds
-        test_ids = ds.available_sentences()
-        if not test_ids:
+        catalog = tuple(item.utterance_id for item in ds.available_sentences())
+        if not catalog:
             raise RuntimeError(f"No utterances found for speaker '{speaker}'")
-        _, sr = ds.load_audio(test_ids[0].utterance_id)
+        dataset_cache[speaker] = ds, catalog
+        _, sr = ds.load_audio(catalog[0])
         if sample_rate is None:
             sample_rate = int(sr)
         elif int(sr) != sample_rate:
@@ -684,18 +681,19 @@ def _build_dynamic_cmu_arctic_in_place(
             scene_mic_center = np.asarray(mic_center_arr, dtype=np.float64)
         mic_positions = base_mic_positions + scene_mic_center[None, :]
         mics = MicrophoneArray.from_positions(mic_positions.tolist(), dtype=scene_dtype)
-        mic_traj_np = np.repeat(mic_positions[None, :, :], trajectory_steps, axis=0)
+        mic_traj = mics.positions.expand(trajectory_steps, -1, -1)
 
         chosen_speakers = rng_py.sample(speakers_list, n_sources)
         source_signals: list[torch.Tensor] = []
         source_info: list[dict[str, object]] = []
         for speaker in chosen_speakers:
-            dataset = dataset_cache[speaker]
-            signal, utterance_ids = _load_fixed_length_signal(
+            dataset, catalog = dataset_cache[speaker]
+            signal, _, utterance_ids = _load_fixed_length_signal(
                 dataset,
-                target_samples=target_samples,
-                expected_sample_rate=sample_rate,
-                rng_py=rng_py,
+                catalog,
+                duration_s=duration_sec,
+                sample_rate=sample_rate,
+                rng=rng_py,
             )
             source_signals.append(signal)
             source_info.append({"speaker": speaker, "utterance_ids": utterance_ids})
@@ -749,7 +747,6 @@ def _build_dynamic_cmu_arctic_in_place(
             item["move_end_sec"] = float(move_end_sec)
 
         src_traj = torch.tensor(src_traj_np, dtype=scene_dtype)
-        mic_traj = torch.tensor(mic_traj_np, dtype=scene_dtype)
         sources = Source.from_positions(starts.tolist(), dtype=scene_dtype)
         scene = DynamicScene(
             room=room,
@@ -759,16 +756,17 @@ def _build_dynamic_cmu_arctic_in_place(
             mic_traj=mic_traj,
             schedule=schedule,
         )
-        rir_result = simulate(scene, simulation)
+        rir_result = _simulate_builder_scene(scene, simulation)
         rirs = rir_result.rirs
         dry = dry.to(device=rirs.device, dtype=rirs.dtype)
         stems: list[np.ndarray] = []
         for src_idx in range(n_sources):
-            stem_mc = convolver.convolve(
-                dry[src_idx : src_idx + 1],
-                rirs[:, src_idx : src_idx + 1, :, :],
-                schedule=schedule,
-            )
+            if src_idx not in moving_index_set:
+                stem_mc = convolve_rir(dry[src_idx], rirs[0, src_idx])
+            else:
+                stem_mc = convolver.convolve(
+                    dry[src_idx], rirs[:, src_idx], schedule=schedule
+                )
             stems.append(_to_time_channel_audio(stem_mc.cpu().numpy(), n_mics=n_mics))
 
         stems = [

@@ -88,6 +88,10 @@ correctness for simulation or convolution kernels.
   create-only rename). The parent confirms the lock is held, kills the writer,
   and starts a fresh recovery process. Complete file contents, transaction cleanup,
   and lock reacquisition are required; synthetic interrupted-state tests remain.
+- `test_dynamic_cmu_arctic_builder.py` checks that each speaker is indexed once
+  per build and compares repeated-position rendering with full-frame ISM,
+  including seeded diffuse tails and the original frame schedule. Recovery
+  warns about unsafe paths while leaving the active builder lock alone.
 - `test_compare_pyroomacoustics.py` removes pyroomacoustics 0.11.0's documented
   40-sample fractional-delay offset, then compares RIR and signal samples
   without estimated alignment. It includes analytic source-only and

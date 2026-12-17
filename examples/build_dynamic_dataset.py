@@ -51,7 +51,12 @@ from torchrir.datasets import (
     load_dataset_sources,
 )
 from torchrir.geometry import arrays, sampling, trajectories
-from torchrir.io import save_attribution_file, save_result_metadata, save_scene_audio
+from torchrir.io import (
+    build_result_metadata,
+    save_attribution_file,
+    save_metadata_json,
+    save_scene_audio,
+)
 from torchrir.logging import LoggingConfig, get_logger, setup_logging
 from torchrir.signal import DynamicConvolver, FrameSchedule
 from torchrir.sim import simulate
@@ -363,7 +368,7 @@ def main() -> None:
             progress=progress,
             rng=scene_rng,
         )
-        mic_traj = mic_pos.unsqueeze(0).repeat(steps, 1, 1)
+        mic_traj = mic_pos.unsqueeze(0).expand(steps, -1, -1)
 
         # Use the initial positions for scene bookkeeping (trajectory is used for RIRs).
         sources = Source.from_positions(src_traj[0].tolist())
@@ -411,48 +416,23 @@ def main() -> None:
         )
         rirs = result.rirs
         convolver = DynamicConvolver(time_reference="emission")
-        y = convolver.convolve(signals, result)
-
-        # Save per-source reference audio before mixing.
-        reference_audio = []
-        for src_idx in range(args.num_sources):
-            ref = convolver.convolve(
-                signals[src_idx],
-                rirs[:, src_idx : src_idx + 1],
-                schedule=schedule,
-            )
-            ref_name = f"scene_{idx:03d}_ref{src_idx + 1:02d}.wav"
-            save_scene_audio(
-                out_dir=args.out_dir,
-                audio=ref,
-                fs=fs,
-                audio_name=ref_name,
-                logger=logger,
-            )
-            speaker, utterances = info[src_idx]
-            reference_audio.append(
-                {
-                    "index": src_idx,
-                    "filename": ref_name,
-                    "speaker": speaker,
-                    "utterances": utterances,
-                    "kind": "convolved",
-                }
-            )
-
-        # Save mixture audio and JSON metadata per scene.
-        save_scene_audio(
-            out_dir=args.out_dir,
-            audio=y,
-            fs=fs,
-            audio_name=f"scene_{idx:03d}.wav",
-            logger=logger,
-        )
-        save_result_metadata(
-            out_dir=args.out_dir,
-            metadata_name=f"scene_{idx:03d}_metadata.json",
-            result=result,
-            time_reference="emission",
+        reference_names = [
+            f"scene_{idx:03d}_ref{i + 1:02d}.wav" for i in range(len(info))
+        ]
+        reference_audio = [
+            {
+                "index": src_idx,
+                "filename": reference_names[src_idx],
+                "speaker": speaker,
+                "utterances": utterances,
+                "kind": "convolved",
+            }
+            for src_idx, (speaker, utterances) in enumerate(info)
+        ]
+        # Validate the full scene's time convention before slicing individual RIRs.
+        metadata = build_result_metadata(
+            result,
+            time_reference=convolver.time_reference,
             signal_len=signals.shape[1],
             source_info=info,
             extra={
@@ -467,8 +447,31 @@ def main() -> None:
                 "reference_audio": reference_audio,
                 "args": _serialize_args(args),
             },
+        )
+
+        y = signals.new_zeros(len(mic_pos), signals.shape[-1] + rirs.shape[-1] - 1)
+        for src_idx, ref_name in enumerate(reference_names):
+            ref = convolver.convolve(
+                signals[src_idx], rirs[:, src_idx], schedule=schedule
+            )
+            y.add_(ref)
+            save_scene_audio(
+                out_dir=args.out_dir,
+                audio=ref,
+                fs=fs,
+                audio_name=ref_name,
+                logger=logger,
+            )
+        save_scene_audio(
+            out_dir=args.out_dir,
+            audio=y,
+            fs=fs,
+            audio_name=f"scene_{idx:03d}.wav",
             logger=logger,
         )
+        metadata_path = args.out_dir / f"scene_{idx:03d}_metadata.json"
+        save_metadata_json(metadata_path, metadata)
+        logger.info("saved: %s", metadata_path)
 
         logger.info("scene %d: sources=%s", idx, info)
         logger.info("scene %d: dynamic RIR shape=%s", idx, tuple(rirs.shape))

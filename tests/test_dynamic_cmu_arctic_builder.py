@@ -25,7 +25,9 @@ from torchrir.datasets import (
     DynamicDatasetBuildResult,
     build_dynamic_cmu_arctic,
 )
+from torchrir.models import DynamicScene, MicrophoneArray, Room, Source, StaticScene
 from torchrir.signal import FrameSchedule
+from torchrir.sim import simulate
 
 
 def _write_fake_cmu_speaker(root: Path, speaker: str, sample_rate: int = 16000) -> None:
@@ -353,24 +355,79 @@ def test_source_trajectory_uses_uniform_sample_starts_without_endpoint() -> None
 
 
 def test_fixed_length_loader_checks_every_utterance_sample_rate() -> None:
-    class _Sentence:
-        def __init__(self, utterance_id: str) -> None:
-            self.utterance_id = utterance_id
-
     class _MixedRateDataset:
-        def available_sentences(self) -> list[_Sentence]:
-            return [_Sentence("valid"), _Sentence("invalid")]
-
         def load_audio(self, utterance_id: str) -> tuple[torch.Tensor, int]:
             return torch.ones(2), 8000 if utterance_id == "invalid" else 16000
 
     with pytest.raises(ValueError, match="sample rate mismatch while loading"):
         dynamic_builder._load_fixed_length_signal(
             cast(Any, _MixedRateDataset()),
-            target_samples=5,
-            expected_sample_rate=16000,
-            rng_py=random.Random(0),
+            ("valid", "invalid"),
+            duration_s=0.1,
+            sample_rate=16000,
+            rng=random.Random(0),
         )
+
+
+def test_utterance_catalog_is_read_once_per_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "cmu"
+    speakers = ("bdl", "slt", "clb")
+    for speaker in speakers:
+        _write_fake_cmu_speaker(root, speaker)
+    calls = []
+    dataset = dynamic_builder.CmuArcticDataset
+    original = dataset.available_sentences
+
+    def catalog(self: dynamic_builder.CmuArcticDataset):
+        calls.append(self.speaker)
+        return original(self)
+
+    monkeypatch.setattr(dataset, "available_sentences", catalog)
+    build_dynamic_cmu_arctic(
+        _small_build_config(cmu_root=root, dataset_root=tmp_path / "scenes", n_scenes=2)
+    )
+    assert sorted(calls) == sorted(speakers)
+
+
+@pytest.mark.numerical
+@pytest.mark.parametrize("tdiff, expected_positions", [(None, 4), (0.02, 6)])
+def test_builder_reuses_stationary_positions_without_changing_frames(
+    tdiff: float | None,
+    expected_positions: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    room = Room.shoebox([6.0, 5.0, 3.0], fs=8000, beta=[0.8] * 6)
+    trajectory = torch.tensor(
+        [[[1.0, 1.0, 1.5], [x, 3.0, 1.5]] for x in [2.0, 2.0, 2.1, 2.2, 2.2]]
+    )
+    mics = MicrophoneArray.from_positions([[3.0, 2.0, 1.5], [3.1, 2.0, 1.5]])
+    scene = DynamicScene(
+        room=room,
+        sources=Source.from_positions(trajectory[0]),
+        mics=mics,
+        src_traj=trajectory,
+        mic_traj=mics.positions.expand(5, -1, -1),
+        schedule=FrameSchedule.from_samples([0, 27, 80, 128, 301]),
+    )
+    config = SimulationConfig(max_order=3, nsample=512, tdiff=tdiff, seed=7)
+    reference = simulate(scene, config)
+    evaluated = 0
+
+    def counted(compact: StaticScene | DynamicScene, settings: SimulationConfig):
+        nonlocal evaluated
+        evaluated += len(compact.sources.positions) * (
+            len(compact.src_traj) if isinstance(compact, DynamicScene) else 1
+        )
+        return simulate(compact, settings)
+
+    monkeypatch.setattr(dynamic_builder, "simulate", counted)
+    result = dynamic_builder._simulate_builder_scene(scene, config)
+    assert evaluated == expected_positions
+    assert result.scene is scene
+    assert result.config == reference.config
+    torch.testing.assert_close(result.rirs, reference.rirs, rtol=0, atol=0)
 
 
 def test_random_geometry_sampling_uses_strict_room_interior() -> None:

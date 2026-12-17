@@ -211,6 +211,11 @@ descriptions and their related acoustic datasets are documented in
     floating-point WAV, preserving relative gain and additivity.
   - Requested duration is converted with `ceil(duration_sec * sample_rate)`;
     metadata records both requested and effective sample-aligned durations.
+  - At the start of each build the builder lists available utterances once
+    per speaker. New recordings become eligible on the next build. Every
+    selected recording is still checked when opened.
+  - With fixed microphones, repeated source positions reuse RIRs within a
+    scene. Output metadata keeps the full trajectory and original schedule.
   - Other defaults include `n_sources=3`, moving speed range `0.3-0.8 m/s`, and motion profile ratios `0-35%`, `35-65%`, `65-100%`.
 - Local-only (no download) example:
 

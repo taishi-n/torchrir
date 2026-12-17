@@ -354,7 +354,9 @@ no network access.
   unsupported values).
 
 Use `--dataset-dir` to point at a fully prepared local dataset tree when you
-need predictable offline execution.
+need predictable offline execution. The example validates the motion and
+schedule when building the scene metadata before writing audio. It sums the
+individual convolved signals in memory, then saves the mixture and metadata.
 
 ## Attribution and redistribution
 
@@ -447,6 +449,13 @@ The `simulation` object is the sole owner of RIR algorithm settings. The
 builder creates `FrameSchedule.uniform(...)` in exact integer samples and uses
 those same starts for trajectory evaluation, scene simulation, convolution,
 and metadata; it does not construct a second endpoint-inclusive time grid.
+Each build snapshots the available utterance IDs once per speaker and shuffles
+a fresh copy for each selection. Files are opened and validated on every read.
+For fixed microphones the builder computes one RIR per consecutive run of
+equal source positions. With diffuse tails it groups equal whole-scene
+configurations to preserve the source and microphone indices of each seeded
+noise carrier. The saved trajectory and schedule retain all frames.
+Static sources can use one fixed RIR for convolution.
 The requested duration is mapped to `ceil(duration_sec * sample_rate)` samples.
 The resulting sample-aligned duration drives motion and is recorded beside the
 requested duration in metadata. Before writing 32-bit floating-point WAV,
