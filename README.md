@@ -672,7 +672,8 @@ itself and names beginning with `torchrir.` are already qualified.
 - gpuRIR CUDA comparisons restrict generated-RIR parity to unambiguous direct
   paths and compare `simulateTrajectory` with identical synthetic RIR tensors,
   so known gpuRIR issues are not promoted to correctness oracles.
-- Unexpected warnings fail the test suite. Reference, CUDA, MPS, numerical, and
+- By default, pytest collects TorchRIR tests from `tests/`. Unexpected
+  warnings fail the test suite. Reference, CUDA, MPS, numerical, and
   slow tests use explicit pytest markers.
 - CI measures branch coverage and requires at least 75% overall coverage.
 - Automated CI does not require accelerator hardware. CUDA/MPS validation is

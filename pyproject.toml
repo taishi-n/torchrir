@@ -70,6 +70,7 @@ test = [
 comparison = ["pyroomacoustics==0.9.0"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 addopts = "--strict-markers"
 filterwarnings = ["error"]
 markers = [

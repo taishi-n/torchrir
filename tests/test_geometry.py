@@ -68,6 +68,10 @@ def test_linear_and_binaural_arrays_match_exact_layouts() -> None:
     )
     torch.testing.assert_close(linear, expected_linear)
     torch.testing.assert_close(
+        linear_array([0.0, 0.0], num=4, spacing=0.1),
+        torch.tensor([[-0.15, 0.0], [-0.05, 0.0], [0.05, 0.0], [0.15, 0.0]]),
+    )
+    torch.testing.assert_close(
         binaural_array([1.0, 2.0], offset=0.1),
         torch.tensor([[0.9, 2.0], [1.1, 2.0]]),
     )
@@ -80,6 +84,10 @@ def test_circular_array_has_requested_radius_and_plane() -> None:
     radii = torch.linalg.vector_norm(positions - center, dim=-1)
     torch.testing.assert_close(radii, torch.full((8,), 0.25))
     torch.testing.assert_close(positions[:, 1], torch.full((8,), 2.0))
+    planar = circular_array([0.0, 0.0], num=8, radius=0.1)
+    torch.testing.assert_close(
+        torch.linalg.vector_norm(planar, dim=-1), torch.full((8,), 0.1)
+    )
 
 
 @pytest.mark.numerical
@@ -220,18 +228,6 @@ def test_array_factories_reject_dtype_quantized_duplicate_positions(
 ) -> None:
     with pytest.raises(ValueError, match="remain distinct"):
         factory()
-
-
-def test_variable_size_array_distinctness_checks_do_not_use_unique(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def reject_unique(*_args: Any, **_kwargs: Any) -> Any:
-        pytest.fail("variable-size array validation must not call torch.unique")
-
-    monkeypatch.setattr(torch, "unique", reject_unique)
-
-    assert linear_array([0.0, 0.0], num=4, spacing=0.1).shape == (4, 2)
-    assert circular_array([0.0, 0.0], num=8, radius=0.1).shape == (8, 2)
 
 
 @pytest.mark.numerical

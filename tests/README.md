@@ -18,6 +18,9 @@ input validation, supported corpus/format interoperability, external numerical
 comparisons, and filesystem failure/crash recovery. These test present behavior,
 not migration from earlier TorchRIR versions.
 
+Pytest discovers tests under `tests/` by default. This keeps local checkouts
+of reference implementations in `tmp/` separate from the TorchRIR suite.
+
 ## Numerical methodology
 
 The test suite separates independent analytic checks from cross-implementation

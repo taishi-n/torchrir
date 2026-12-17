@@ -333,7 +333,7 @@ def test_staged_directory_publication_restores_target_on_failure(
 
     assert (target / "old.txt").read_text(encoding="utf-8") == "old"
     assert not (target / "new.txt").exists()
-    assert not list(tmp_path.glob(".dataset.torchrir-backup.*"))
+    assert not (tmp_path / ".dataset.torchrir-transaction").exists()
 
 
 def test_staged_directory_publication_rejects_symlink(
@@ -652,7 +652,7 @@ def test_dataset_filesystem_contract_is_explicitly_posix_only(
         )
 
 
-def test_staged_publication_cleans_backup_shell_when_initial_rename_fails(
+def test_staged_publication_ends_transaction_when_initial_rename_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -678,7 +678,7 @@ def test_staged_publication_cleans_backup_shell_when_initial_rename_fails(
 
     assert target.is_dir()
     assert staged.is_dir()
-    assert not list(tmp_path.glob(".dataset.torchrir-backup.*"))
+    assert not (tmp_path / ".dataset.torchrir-transaction").exists()
 
 
 def test_staged_publication_rolls_back_when_backup_rename_raises_after_success(
@@ -1273,6 +1273,7 @@ def test_stream_download_uses_unique_non_following_temp_and_timeout(
     unowned_partial = destination.with_suffix(destination.suffix + ".part")
     outside = tmp_path / "outside"
     unowned_partial.symlink_to(outside)
+    original_entries = set(tmp_path.iterdir())
     timeouts: list[float] = []
 
     class Response:
@@ -1313,7 +1314,7 @@ def test_stream_download_uses_unique_non_following_temp_and_timeout(
     assert unowned_partial.is_symlink()
     assert not outside.exists()
     assert timeouts == [download_utils.DEFAULT_DOWNLOAD_TIMEOUT_SECONDS]
-    assert not list(tmp_path.glob(f".{destination.name}.*.part"))
+    assert set(tmp_path.iterdir()) == original_entries | {destination}
 
 
 @pytest.mark.parametrize("content_length", ["not-an-integer", "-1"])
