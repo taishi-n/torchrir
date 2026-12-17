@@ -35,8 +35,8 @@ pip install "torchrir[all]"         # all optional features
 
 | Feature | `torchrir` | `gpuRIR` | `pyroomacoustics` | `rir-generator` | `dynamic-sound` | `das-generator` | `TASCAR` |
 |---|---|---|---|---|---|---|---|
-| 🎯 Dynamic Sources | ✅ Emission-time | 🟡 Single moving source | 🟡 Manual loop | ❌ | ✅ Retarded-time | ✅ Emission-time | ✅ Delay lines |
-| 🎤 Dynamic Microphones | ✅ Observation-time | ❌ | 🟡 Manual loop | ❌ | ✅ Observation-time | ✅ Observation-time* | ✅ Delay lines |
+| 🎯 Dynamic Sources | ✅ Emission-time | 🟡 Single moving source | 🟡 External convolution | ❌ | ✅ Retarded-time | ✅ Emission-time | ✅ Delay lines |
+| 🎤 Dynamic Microphones | ✅ Observation-time | ❌ | 🟡 External convolution | ❌ | ✅ Observation-time | ✅ Observation-time* | ✅ Delay lines |
 | Source + Microphone Motion | ❌ Signal synthesis | ❌ | 🟡 Custom propagation | ❌ | ✅ Direct sound | ✅ Two-time kernel* | ✅ Block geometry |
 | Shoebox ISM | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ Polygon faces |
 | 🖥️ CPU | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ C++ |
@@ -45,7 +45,7 @@ pip install "torchrir[all]"         # all optional features
 | 📊 Scene Plot | ✅ | ❌ | ✅ | ❌ | ✅ Paths/arrays | ❌ | ✅ GUI/SVG |
 | 🎞️ Dynamic Scene GIF | ✅ | ❌ | 🟡 Manual animation script | ❌ | 🟡 Manual animation script | ❌ | ❌ GIF API |
 | 🗂️ Dataset Build | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ Scene rendering only |
-| 🎛️ RIR Convolution | ✅ Static/dynamic | 🟡 Dynamic helper | ✅ | ❌ | ❌ Signal time warping | ✅ Internal dynamic RIR | ✅ Static IR plugins |
+| 🎛️ RIR Convolution | ✅ Static/dynamic | 🟡 Dynamic helper | ✅ Static | ❌ | ❌ Signal time warping | ✅ Internal dynamic RIR | ✅ Static IR plugins |
 | 🧱 Non-shoebox Geometry | 🚧 Candidate | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ Polygon reflectors |
 | 🌐 Ray Tracing | 🚧 Candidate | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
 
@@ -94,6 +94,10 @@ simulation and WAV output.
   `uv run --extra datasets python examples/dynamic_src.py --plot`
 - `examples/dynamic_mic.py`: fixed sources, moving microphones.  
   `uv run --extra datasets python examples/dynamic_mic.py --plot`
+- [External RIR example](examples/pyroomacoustics_dynamic.py) uses pyroomacoustics
+  0.11.0 to compute responses for a moving source in an L-shaped room.
+  TorchRIR selects the RIR at each input sample's emission time.
+  `uv run --group comparison python examples/pyroomacoustics_dynamic.py`
 - `examples/cli.py`: unified CLI for static/dynamic scenes with JSON/YAML configs.  
   `uv run --extra datasets --extra cli python examples/cli.py --mode static --plot`
 - `examples/build_dynamic_dataset.py`: small dynamic dataset generation script (CMU ARCTIC / LibriSpeech; fixed room/mics, randomized source motion).  
@@ -662,7 +666,7 @@ itself and names beginning with `torchrir.` are already qualified.
   to every wall with an odd reflection count.
 - Static and dynamic convolution are checked against direct NumPy convolution,
   including exact frame-schedule boundaries.
-- pyroomacoustics comparisons cover 2D/3D rooms, orders 0/1/3, asymmetric wall
+- pyroomacoustics 0.11.0 comparisons cover 2D/3D rooms, orders 0/1/3, asymmetric wall
   coefficients, and multiple source/microphone pairs. Its documented fixed
   40-sample fractional-delay offset is removed before comparison;
   cross-correlation is never used to estimate alignment.

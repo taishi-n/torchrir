@@ -75,11 +75,12 @@ correctness for simulation or convolution kernels.
   create-only rename). The parent confirms the lock is held, kills the writer,
   and starts a fresh recovery process. Complete file contents, transaction cleanup,
   and lock reacquisition are required; synthetic interrupted-state tests remain.
-- `test_compare_pyroomacoustics.py` removes pyroomacoustics 0.9.0's documented
+- `test_compare_pyroomacoustics.py` removes pyroomacoustics 0.11.0's documented
   40-sample fractional-delay offset, then compares RIR and signal samples
   without estimated alignment. It includes analytic source-only and
   microphone-only directivity; the expected remaining lag is zero and relative
-  L2 error must be below `2e-3`.
+  L2 error must be below `2e-3`. The external RIR example also checks
+  emission-time convolution in an L-shaped room against direct sums.
 - `test_compare_rir_generator.py` compares static 3D RIRs after only the known
   `4*pi` amplitude conversion. Both outputs already use a physical time axis;
   the test matches the fractional-delay support instead of shifting either
@@ -93,7 +94,7 @@ correctness for simulation or convolution kernels.
 Runtime reference implementations are distinct from source snapshots used to
 review test design:
 
-- The pyroomacoustics runtime oracle is the PyPI `0.9.0` artifact resolved and
+- The pyroomacoustics runtime oracle is the PyPI `0.11.0` artifact resolved and
   hashed in `uv.lock`.
 - Optional manual gpuRIR comparisons use commit
   `fd8af43a4a113d3c2c05f0085a0119ecb1f1a484`; no GPU runner is required by CI.
@@ -102,8 +103,7 @@ review test design:
 
 The test methodology was also reviewed against these source snapshots:
 
-- pyroomacoustics `ff7d61f219e4eb41489963c4bb5f57bea5bc2c69`
-  (a 2026-07-17 `master` snapshot, not the PyPI `0.9.0` source revision)
+- pyroomacoustics [v0.11.0](https://github.com/LCAV/pyroomacoustics/tree/9c2d86cd0a1faec6a29a9688d085c30e693ed3df)
 - gpuRIR `fd8af43a4a113d3c2c05f0085a0119ecb1f1a484`
 - rir-generator `v0.3.0`
 - SciPy `3df7bcd2cecfa875ff09f5fb02bf69b7fbcfc6c9`
@@ -130,8 +130,8 @@ known issue.
   samples are therefore not used as a TorchRIR correctness oracle. Static and
   dynamic RIR parity is restricted to direct paths, while
   `simulateTrajectory` is checked with identical synthetic RIR tensors.
-- pyroomacoustics 0.9.0 analytic directivity tests construct orientations with
-  `DirectionVector`; its ndarray constructor is broken in that release. Its
+- pyroomacoustics 0.11.0 analytic directivity tests construct orientations with
+  `DirectionVector`. The
   process-global HPF setting is restored in a `finally` path after every call.
 - rir-generator comparisons disable its HPF, leave TorchRIR's optional HPF
   unset, apply the specified `4*pi` scale, and compare the shared physical time

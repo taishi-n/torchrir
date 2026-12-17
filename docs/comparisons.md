@@ -14,8 +14,8 @@ This page summarizes implementation-level differences between TorchRIR and relat
 
 | Feature | `torchrir` | `gpuRIR` | `pyroomacoustics` | `rir-generator` | `dynamic-sound` | `das-generator` | `TASCAR` |
 |---|---|---|---|---|---|---|---|
-| 🎯 Dynamic Sources | ✅ Emission-time | 🟡 Single moving source | 🟡 Manual loop | ❌ | ✅ Retarded-time | ✅ Emission-time | ✅ Delay lines |
-| 🎤 Dynamic Microphones | ✅ Observation-time | ❌ | 🟡 Manual loop | ❌ | ✅ Observation-time | ✅ Observation-time* | ✅ Delay lines |
+| 🎯 Dynamic Sources | ✅ Emission-time | 🟡 Single moving source | 🟡 External convolution | ❌ | ✅ Retarded-time | ✅ Emission-time | ✅ Delay lines |
+| 🎤 Dynamic Microphones | ✅ Observation-time | ❌ | 🟡 External convolution | ❌ | ✅ Observation-time | ✅ Observation-time* | ✅ Delay lines |
 | Source + Microphone Motion | ❌ Signal synthesis | ❌ | 🟡 Custom propagation | ❌ | ✅ Direct sound | ✅ Two-time kernel* | ✅ Block geometry |
 | Shoebox ISM | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ Polygon faces |
 | 🖥️ CPU | ✅ | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ C++ |
@@ -24,7 +24,7 @@ This page summarizes implementation-level differences between TorchRIR and relat
 | 📊 Scene Plot | ✅ | ❌ | ✅ | ❌ | ✅ Paths/arrays | ❌ | ✅ GUI/SVG |
 | 🎞️ Dynamic Scene GIF | ✅ | ❌ | 🟡 Manual animation script | ❌ | 🟡 Manual animation script | ❌ | ❌ GIF API |
 | 🗂️ Dataset Build | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ Scene rendering only |
-| 🎛️ RIR Convolution | ✅ Static/dynamic | 🟡 Dynamic helper | ✅ | ❌ | ❌ Signal time warping | ✅ Internal dynamic RIR | ✅ Static IR plugins |
+| 🎛️ RIR Convolution | ✅ Static/dynamic | 🟡 Dynamic helper | ✅ Static | ❌ | ❌ Signal time warping | ✅ Internal dynamic RIR | ✅ Static IR plugins |
 | 🧱 Non-shoebox Geometry | 🚧 Candidate | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ Polygon reflectors |
 | 🌐 Ray Tracing | 🚧 Candidate | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
 
@@ -40,6 +40,15 @@ Notes:
 - `RIR Convolution` means applying static or time-varying RIRs to source signals.
 - Motion rows refer to signal synthesis, not merely generating RIR snapshots.
   TorchRIR rejects simultaneous source and receiver motion during convolution.
+- pyroomacoustics 0.11.0 computes [fixed RIRs](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L2444-L2531)
+  and [convolves a complete signal per source](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L2598-L2666).
+  With one end fixed, evaluate the moving end at several positions as separate
+  sources or microphones, then map the resulting RIRs to the frame schedule.
+  The [L-shaped room example](https://github.com/taishi-n/torchrir/blob/main/examples/pyroomacoustics_dynamic.py)
+  removes the fixed 40-sample delay for this single-band ISM setup, pads the
+  RIRs to a common length, and uses TorchRIR for emission-time convolution.
+  Moving microphones with fixed sources require observation-time convolution.
+  Raw tensors carry no trajectory metadata to verify this choice.
 - Feature markers describe API availability, not verified numerical correctness.
   `dynamic-sound` has no automatic room-reflection generator and its multiple-source
   output failed a superposition check. `das-generator` has moving-receiver reuse
@@ -390,7 +399,7 @@ Scoring criteria in this section:
     - Source lines: [`gpuRIR/__init__.py#L11`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/gpuRIR/__init__.py#L11), [`examples/example.py#L8-L9`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/examples/example.py#L8-L9), [`examples/example.py#L35-L36`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/examples/example.py#L35-L36), [`examples/polar_plots.py#L3`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/examples/polar_plots.py#L3), [`examples/polar_plots.py#L9-L10`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/examples/polar_plots.py#L9-L10), [`examples/polar_plots.py#L66-L75`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/examples/polar_plots.py#L66-L75)
 - `pyroomacoustics` (`✅`):
     - Library-level plotting APIs exist (`Room.plot`, `Room.plot_rir`), with optional plotting helpers in other submodules.
-    - Source lines: [`pyroomacoustics/room.py#L1535-L1547`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/room.py#L1535-L1547), [`pyroomacoustics/room.py#L1827-L1843`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/room.py#L1827-L1843), [`pyroomacoustics/__init__.py#L123-L134`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/__init__.py#L123-L134)
+    - Source lines: [`pyroomacoustics/room.py#L1634-L1649`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L1634-L1649), [`pyroomacoustics/room.py#L1930-L1948`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L1930-L1948), [`pyroomacoustics/__init__.py#L126-L142`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/__init__.py#L126-L142)
 - `rir-generator` (`❌`):
     - The package API is focused on RIR generation (`generate`) and does not include plotting APIs.
     - Source lines: [`src/rir_generator/__init__.py#L36-L50`](https://github.com/audiolabs/rir-generator/blob/v0.3.0/src/rir_generator/__init__.py#L36-L50)
@@ -415,7 +424,7 @@ nor GIF APIs in its [package interface][das-api] (`❌`).
     - Source lines: [`gpuRIR/__init__.py#L11`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/gpuRIR/__init__.py#L11)
 - `pyroomacoustics` (`🟡`):
     - Plotting APIs are provided, but no dedicated dynamic-scene GIF API; animation must be manually composed by users.
-    - Source lines: [`pyroomacoustics/room.py#L1535-L1547`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/room.py#L1535-L1547), [`pyroomacoustics/room.py#L1827-L1843`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/room.py#L1827-L1843), [`pyroomacoustics/__init__.py#L123-L134`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/__init__.py#L123-L134)
+    - Source lines: [`pyroomacoustics/room.py#L1634-L1649`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L1634-L1649), [`pyroomacoustics/room.py#L1930-L1948`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L1930-L1948), [`pyroomacoustics/__init__.py#L126-L142`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/__init__.py#L126-L142)
 - `rir-generator` (`❌`):
     - No GIF/animation API is provided.
     - Source lines: [`src/rir_generator/__init__.py#L36-L50`](https://github.com/audiolabs/rir-generator/blob/v0.3.0/src/rir_generator/__init__.py#L36-L50)
@@ -435,7 +444,7 @@ meet the dataset API criterion here.
     - Source lines: [`gpuRIR/__init__.py#L11`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/gpuRIR/__init__.py#L11)
 - `pyroomacoustics` (`✅`):
     - Dataset functionality is provided in-library via `pyroomacoustics.datasets` with corpus classes and `build_corpus` methods.
-    - Source lines: [`pyroomacoustics/__init__.py#L98-L99`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/__init__.py#L98-L99), [`pyroomacoustics/__init__.py#L123`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/__init__.py#L123), [`pyroomacoustics/datasets/__init__.py#L1-L4`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/datasets/__init__.py#L1-L4), [`pyroomacoustics/datasets/cmu_arctic.py#L114-L117`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/datasets/cmu_arctic.py#L114-L117), [`pyroomacoustics/datasets/cmu_arctic.py#L196-L202`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/datasets/cmu_arctic.py#L196-L202), [`pyroomacoustics/datasets/google_speech_commands.py#L72-L73`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/datasets/google_speech_commands.py#L72-L73), [`pyroomacoustics/datasets/google_speech_commands.py#L99-L105`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/datasets/google_speech_commands.py#L99-L105)
+    - Source lines: [`pyroomacoustics/__init__.py#L126`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/__init__.py#L126), [`pyroomacoustics/__init__.py#L137`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/__init__.py#L137), [`pyroomacoustics/datasets/__init__.py#L141-L142`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/datasets/__init__.py#L141-L142), [`pyroomacoustics/datasets/cmu_arctic.py#L80-L85`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/datasets/cmu_arctic.py#L80-L85), [`pyroomacoustics/datasets/cmu_arctic.py#L199-L209`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/datasets/cmu_arctic.py#L199-L209), [`pyroomacoustics/datasets/google_speech_commands.py#L41-L46`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/datasets/google_speech_commands.py#L41-L46), [`pyroomacoustics/datasets/google_speech_commands.py#L102-L109`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/datasets/google_speech_commands.py#L102-L109)
 - `rir-generator` (`❌`):
     - No dataset module or dataset-building API is present.
     - Source lines: [`src/rir_generator/__init__.py#L36-L50`](https://github.com/audiolabs/rir-generator/blob/v0.3.0/src/rir_generator/__init__.py#L36-L50)
@@ -634,11 +643,10 @@ or a relevant known issue.
   predetermined frame starts to both convolution implementations.
 - pyroomacoustics comparisons use the `ShoeBox.compute_rir` path, convert
   pressure reflection coefficients with `alpha = 1 - beta**2`, and restore its
-  process-global HPF setting after each call. Pyroomacoustics 0.9.0 exposes the
+  process-global HPF setting after each call. Pyroomacoustics 0.11.0 exposes the
   known 40-sample delay of its 81-tap fractional-delay filter, so exactly 40
   samples are cropped from the reference before comparison. Analytic
-  directivity in the PyPI 0.9.0 oracle uses `DirectionVector` to avoid that
-  release's broken ndarray orientation constructor.
+  directivity tests specify the orientation with `DirectionVector`.
 - rir-generator comparisons require version 0.3.0, disable its distinct 100 Hz
   HPF, apply the predetermined `4*pi` normalization, and use matched
   fractional-delay support. Both outputs already use a physical sample axis,
@@ -662,7 +670,7 @@ Line references below were checked against:
 
 - `torchrir` (this repository, current branch)
 - `gpuRIR` (`fd8af43a4a113d3c2c05f0085a0119ecb1f1a484` snapshot)
-- `pyroomacoustics` `0.9.0`
+- `pyroomacoustics` `0.11.0`
 - `rir-generator` `0.3.0`
 - `dynamic-sound` `f3aceae2bd483d7f347b3e2e842b1a72bb57ebce`
 - `das-generator` `6f2cd6d22872edd6264ca0c60e9f58477ddaeb48`
@@ -693,7 +701,7 @@ Source lines:
   on/off. It centers the taps directly around each physical arrival sample and
   retains only support inside the requested interval, so the public RIR has no
   interpolation-filter group delay.
-- `pyroomacoustics` 0.9.0: its 81-tap interpolation path exposes a fixed
+- `pyroomacoustics` 0.11.0: its 81-tap interpolation path exposes a fixed
   40-sample offset. Tests remove exactly those 40 samples from the reference;
   the offset is never estimated from either waveform.
 - `gpuRIR`: `Tw`-based implementation with separate LUT and mixed-precision controls.
@@ -734,7 +742,7 @@ Practical note:
 Source lines:
 
 - `torchrir`: [`src/torchrir/config.py`](https://github.com/taishi-n/torchrir/blob/main/src/torchrir/config.py), [`src/torchrir/sim/ism/hpf.py`](https://github.com/taishi-n/torchrir/blob/main/src/torchrir/sim/ism/hpf.py)
-- `pyroomacoustics`: [`pyroomacoustics/parameters.py#L192-L194`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/parameters.py#L192-L194), [`pyroomacoustics/room.py#L2292-L2295`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/room.py#L2292-L2295), [`pyroomacoustics/room.py#L2356-L2357`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/room.py#L2356-L2357)
+- `pyroomacoustics`: [`pyroomacoustics/parameters.py#L191-L203`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/parameters.py#L191-L203), [`pyroomacoustics/room.py#L2456-L2460`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L2456-L2460), [`pyroomacoustics/room.py#L2525-L2526`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L2525-L2526)
 - `rir-generator`: [`src/rir_generator/_cffi/rir_generator_core.cpp#L135-L139`](https://github.com/audiolabs/rir-generator/blob/v0.3.0/src/rir_generator/_cffi/rir_generator_core.cpp#L135-L139), [`src/rir_generator/_cffi/rir_generator_core.cpp#L232-L243`](https://github.com/audiolabs/rir-generator/blob/v0.3.0/src/rir_generator/_cffi/rir_generator_core.cpp#L232-L243)
 - `gpuRIR`: [`gpuRIR/__init__.py#L95-L117`](https://github.com/DavidDiazGuerra/gpuRIR/blob/fd8af43a4a113d3c2c05f0085a0119ecb1f1a484/gpuRIR/__init__.py#L95-L117) (no HPF parameter in the public `simulateRIR` API)
 - `gpuRIR` discussion: [Issue #15](https://github.com/DavidDiazGuerra/gpuRIR/issues/15)
@@ -830,5 +838,5 @@ Practical note:
 
 Source lines:
 
-- `pyroomacoustics` room ISM path (`1/r`): [`pyroomacoustics/room.py#L2317-L2328`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/room.py#L2317-L2328) -> [`pyroomacoustics/simulation/ism.py#L187`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/simulation/ism.py#L187)
-- `pyroomacoustics` `build_rir_matrix` path (`1/(4πr)`): [`pyroomacoustics/soundsource.py#L326-L328`](https://github.com/LCAV/pyroomacoustics/blob/v0.9.0/pyroomacoustics/soundsource.py#L326-L328)
+- `pyroomacoustics` room ISM path (`1/r`): [`pyroomacoustics/room.py#L2480-L2493`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/room.py#L2480-L2493) -> [`pyroomacoustics/simulation/ism.py#L173-L181`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/simulation/ism.py#L173-L181)
+- `pyroomacoustics` `build_rir_matrix` path (`1/(4πr)`): [`pyroomacoustics/soundsource.py#L326-L328`](https://github.com/LCAV/pyroomacoustics/blob/v0.11.0/pyroomacoustics/soundsource.py#L326-L328)

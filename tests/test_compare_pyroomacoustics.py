@@ -1,6 +1,6 @@
 """Cross-implementation RIR tests against pyroomacoustics.
 
-Pyroomacoustics 0.9.0 exposes the fixed 40-sample group delay of its 81-tap
+Pyroomacoustics 0.11.0 exposes the fixed 40-sample group delay of its 81-tap
 fractional-delay filter.  The reference is cropped by that documented constant
 before comparison with TorchRIR's physical sample axis.  No delay or scale is
 estimated from the generated waveforms.
@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 import importlib
 import os
+from pathlib import Path
+import runpy
 
 import numpy as np
 import pytest
@@ -110,9 +112,6 @@ def _pyroom_rirs(
 
 
 def _pyroom_analytic_directivity(pattern: str, *, target: str):
-    # PyPI pyroomacoustics 0.9.0 has a broken ndarray-orientation constructor.
-    # DirectionVector is its supported, deterministic path and avoids that
-    # external reference bug.
     if target == "source":
         direction = pra.DirectionVector(azimuth=90.0, colatitude=90.0, degrees=True)
     elif target == "microphone":
@@ -173,6 +172,34 @@ def _to_physical_time_axis(reference: np.ndarray, *, nsample: int) -> np.ndarray
     if physical.size > nsample:
         return physical[:nsample]
     return np.pad(physical, (0, nsample - physical.size))
+
+
+@pytest.mark.comparison
+@pytest.mark.numerical
+def test_external_rir_example_preserves_physical_time_and_emission_intervals() -> None:
+    example = (
+        Path(__file__).resolve().parents[1] / "examples/pyroomacoustics_dynamic.py"
+    )
+    data = runpy.run_path(str(example))
+    signal = data["signal"].numpy()
+    rirs = data["rirs"].numpy()
+    boundaries = [*data["schedule"].starts.tolist(), len(signal)]
+    expected = np.zeros((2, len(signal) + rirs.shape[-1] - 1))
+    for frame, (start, end) in enumerate(zip(boundaries, boundaries[1:])):
+        for mic, x in enumerate((1.0, 1.1)):
+            distance = 2.0 + start / len(signal) - x
+            h = rirs[frame, mic]
+            # The shortest reflection travels at least 3 m. Several reflected
+            # paths can coincide and produce a stronger peak than direct sound.
+            direct_window = h[
+                : int(3.0 * 16000 / 343) - _PYROOM_FRACTIONAL_DELAY_OFFSET
+            ]
+            assert np.argmax(np.abs(direct_window)) == round(distance * 16000 / 343)
+            segment = np.convolve(signal[start:end].astype(np.float64), h)
+            expected[mic, start : start + len(segment)] += segment
+    np.testing.assert_allclose(
+        data["recording"].numpy(), expected, atol=1e-5, rtol=1e-5
+    )
 
 
 @pytest.mark.comparison

@@ -67,7 +67,7 @@ test = [
   "scipy>=1.14.0",
   "soundfile>=0.13.1",
 ]
-comparison = ["pyroomacoustics==0.9.0"]
+comparison = ["pyroomacoustics==0.11.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
