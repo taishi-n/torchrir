@@ -283,24 +283,27 @@ Setting `tdiff` replaces the late ISM field after a strictly positive handoff
 time. The handoff must precede `tmax`, and the preceding 10 ms must contain
 usable early energy. If it does not, simulation raises an error identifying the
 affected RIRs; increase `max_order`/`nb_img` or choose an earlier `tdiff`. A
-5 ms power-complementary crossfade joins the early and diffuse fields.
+5 ms power-complementary crossfade joins the early and diffuse fields. If
+fewer samples remain, the output ends partway through the same crossfade.
 
 Set `seed=...` in a complete `SimulationConfig` to reproduce the stochastic
 carrier. The decay uses the room's configured speed of sound. A carrier is
 derived independently for each source--microphone pair, making a seeded prefix
 stable when the requested horizon changes and when unrelated pairs are added
-to a batch. Dynamic frames share the pair carrier while retaining their own RMS
-scale, which avoids unrelated noise realizations at adjacent frames. An
-infinite Sabine T60 (perfect reflection) produces a non-decaying carrier rather
-than an arbitrary fallback decay. This is a coherent frame-wise tail model,
-not a complete spatial diffuse-field model.
+to a batch. Fixed-size noise draws keep the last partial block independent of
+the requested length on the same backend and dtype. MPS uses larger noise
+blocks to reduce the number of dispatches. Dynamic frames share the carrier
+for each pair and retain their own RMS scale. An infinite Sabine T60 (perfect
+reflection) produces a non-decaying carrier. This frame-wise tail model does
+not simulate a complete spatial diffuse field.
 
 Handoff RMS is evaluated after max-absolute-value scaling rather than by
 squaring raw extreme samples. Sample-index arithmetic checks the available RIR
-range before multiplication, and the completed diffuse field is rescanned for
-representability. Consequently, finite extreme or subnormal early levels are
-preserved when possible, while an unrepresentable generated tail fails instead
-of silently becoming NaN or infinity.
+range before multiplication. The resolved endpoint uses the exact sample
+count to avoid a second rounding after conversion to seconds. The completed
+diffuse field is rescanned for representability. Finite extreme or subnormal
+early levels are preserved when possible. An unrepresentable generated tail
+raises an error.
 
 ### RIR high-pass filter
 

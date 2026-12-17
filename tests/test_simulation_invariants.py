@@ -148,6 +148,25 @@ def test_image_and_accumulation_chunk_sizes_do_not_change_rir() -> None:
 
 
 @pytest.mark.numerical
+@pytest.mark.parametrize("nsample", [161, 204, 2007, 4317])
+def test_diffuse_output_horizon_preserves_the_seeded_prefix(nsample: int) -> None:
+    # 160 samples precede the blend. 2007 / 16000 * 16000 rounds above 2007.
+    room = Room.shoebox([5.0, 4.0], fs=16000, beta=[0.8] * 4)
+
+    def render(length: int) -> torch.Tensor:
+        return _static_rirs(
+            room,
+            [[1.0, 1.0]],
+            [[2.0, 1.3]],
+            _config(nsample=length, tdiff=0.01, seed=17),
+        )
+
+    torch.testing.assert_close(
+        render(nsample), render(5000)[..., :nsample], rtol=0, atol=0
+    )
+
+
+@pytest.mark.numerical
 def test_diffuse_tail_seed_controls_only_the_tail() -> None:
     room = Room.shoebox([5.0, 4.0, 3.0], fs=8000, beta=[0.8] * 6)
     source_positions = [[1.0, 1.0, 1.0]]

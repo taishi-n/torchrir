@@ -41,8 +41,8 @@ correctness for simulation or convolution kernels.
   translation invariance, static/dynamic equivalence, chunk invariance, and
   diffuse-tail reproducibility.
 - `test_diffuse_hpf.py` checks extreme/subnormal handoff RMS, sample-index
-  overflow handling, representability failures, crossfade behavior, and both
-  explicit high-pass phases.
+  overflow handling, representability failures, seeded prefixes that end
+  inside a crossfade or a noise block, and both high-pass filter phases.
 - `test_signal.py` compares FFT and dynamic convolution with direct NumPy
   convolution using fixed random seeds. Gradient checks cover uneven
   observation-time chunks, FFT-size changes, and tail-only frames. Manual

@@ -399,8 +399,10 @@ device=...)` and pass it as the keyword-only `progress` argument to
 - Sabine conversion uses `12 ln(10) / c` in 2D and `24 ln(10) / c` in 3D.
   Targets requiring an absorption coefficient above one are rejected.
 - A diffuse handoff requires `tdiff > 0`. Its level is estimated from the
-  preceding 10 ms RMS and joined with a 5 ms power-complementary crossfade. A
-  zero-energy handoff window raises an actionable error; seeded tails are
+  preceding 10 ms RMS and joined with a 5 ms power-complementary crossfade.
+  If the output ends inside the crossfade, it retains the corresponding prefix
+  of the blend. The resolved sample count defines the exact end of the tail.
+  A zero-energy handoff window raises an actionable error. Seeded tails are
   reproducible across output horizons and unrelated batch composition, use
   `Room.c` for decay estimation, and preserve infinite Sabine T60 as a
   non-decaying carrier.

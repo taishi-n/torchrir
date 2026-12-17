@@ -139,7 +139,14 @@ def test_diffuse_tail_rejects_unrepresentable_finite_output() -> None:
         )
 
 
-def test_perfect_reflection_has_nondecaying_diffuse_envelope() -> None:
+def test_perfect_reflection_has_nondecaying_diffuse_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Isolate the decay from the generator's choice of noise block size.
+    noise = torch.linspace(-1.0, 1.0, 180, dtype=torch.float64).view(1, 1, -1)
+    monkeypatch.setattr(
+        "torchrir.sim.ism.diffuse._pairwise_noise", lambda *args, **kw: noise
+    )
     room = _room(beta=[1.0] * 6)
     assert room.beta is not None
     output = _apply_diffuse_tail(
@@ -152,8 +159,6 @@ def test_perfect_reflection_has_nondecaying_diffuse_envelope() -> None:
         c=room.c,
         seed=11,
     )
-    generator = torch.Generator().manual_seed(11)
-    noise = torch.randn((1, 1, 180), dtype=torch.float64, generator=generator)
     scale = math.sqrt(9.0 / 10.0)
     # The 5 ms crossfade occupies samples 20:25; thereafter beta=1 means that
     # the generated carrier is not assigned an arbitrary fallback decay.
@@ -194,13 +199,13 @@ def test_seeded_diffuse_carriers_are_prefix_and_batch_invariant() -> None:
     room = _room()
     assert room.beta is not None
     long_rir = _early_rir().expand(2, 2, -1).clone()
-    short_rir = long_rir[..., :100].clone()
+    short_rir = long_rir[..., :103].clone()
     short = _apply_diffuse_tail(
         short_rir,
         room.size,
         room.beta,
         tdiff=0.02,
-        tmax=0.1,
+        tmax=0.103,
         fs=room.fs,
         c=room.c,
         seed=17,
@@ -225,7 +230,7 @@ def test_seeded_diffuse_carriers_are_prefix_and_batch_invariant() -> None:
         c=room.c,
         seed=17,
     )
-    torch.testing.assert_close(short, long[..., :100], rtol=0, atol=0)
+    torch.testing.assert_close(short, long[..., :103], rtol=0, atol=0)
     torch.testing.assert_close(single[0, 0], long[0, 0], rtol=0, atol=0)
 
 

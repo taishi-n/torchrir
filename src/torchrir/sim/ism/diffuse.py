@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
 
 import torch
 from torch import Tensor
@@ -16,6 +15,16 @@ _CROSSFADE_SECONDS = 0.005
 _AMPLITUDE_DECAY_60_DB = 3.0 * math.log(10.0)
 
 
+def _diffuse_transition(tdiff: float, fs: float, nsample: int) -> tuple[int, int]:
+    """Return the handoff and full blend length, independent of truncation."""
+    start = _checked_ceil_sample_index(tdiff, fs, maximum=nsample, name="tdiff")
+    if start == 0:
+        raise ValueError("tdiff must include at least one early-field sample")
+    if start >= nsample:
+        raise ValueError("tdiff must leave at least one diffuse-tail sample")
+    return start, max(1, round(_CROSSFADE_SECONDS * fs))
+
+
 def _apply_diffuse_tail(
     rir: Tensor,
     room_size: Tensor,
@@ -25,7 +34,7 @@ def _apply_diffuse_tail(
     *,
     fs: float,
     c: float,
-    seed: Optional[int] = None,
+    seed: int | None = None,
 ) -> Tensor:
     """Replace late ISM energy with a statistically continuous diffuse tail.
 
@@ -57,16 +66,7 @@ def _apply_diffuse_tail(
         maximum=nsample,
         name="tmax",
     )
-    tdiff_idx = _checked_ceil_sample_index(
-        tdiff,
-        fs,
-        maximum=tmax_idx,
-        name="tdiff",
-    )
-    if tdiff_idx == 0:
-        raise ValueError("tdiff must include at least one early-field sample")
-    if tdiff_idx >= tmax_idx:
-        raise ValueError("tdiff must leave at least one diffuse-tail sample")
+    tdiff_idx, full_blend_len = _diffuse_transition(tdiff, fs, tmax_idx)
 
     rms_samples = _capped_rounded_sample_count(
         _RMS_WINDOW_SECONDS,
@@ -118,22 +118,13 @@ def _apply_diffuse_tail(
         raise ValueError("diffuse tail is not representable in the RIR dtype")
 
     output = rir.clone()
-    blend_len = _capped_rounded_sample_count(
-        _CROSSFADE_SECONDS,
-        fs,
-        maximum=tail_len,
-    )
-    if blend_len == 1:
+    blend_len = min(full_blend_len, tail_len)
+    if full_blend_len == 1:
         early_weight = torch.zeros(1, device=rir.device, dtype=rir.dtype)
         diffuse_weight = torch.ones(1, device=rir.device, dtype=rir.dtype)
     else:
-        phase = torch.linspace(
-            0.0,
-            math.pi / 2.0,
-            blend_len,
-            device=rir.device,
-            dtype=rir.dtype,
-        )
+        phase = torch.arange(blend_len, device=rir.device, dtype=rir.dtype)
+        phase = phase * (math.pi / 2.0 / (full_blend_len - 1))
         early_weight = torch.cos(phase)
         diffuse_weight = torch.sin(phase)
     output[..., tdiff_idx : tdiff_idx + blend_len] = (
@@ -154,6 +145,8 @@ def _checked_ceil_sample_index(
     name: str,
 ) -> int:
     limit_seconds = maximum / fs
+    if seconds == limit_seconds:
+        return maximum
     if seconds > limit_seconds:
         raise ValueError(f"{name} must not exceed the supplied RIR sample range")
     product = seconds * fs
@@ -194,6 +187,8 @@ def _pairwise_noise(
         device=device,
         dtype=dtype,
     )
+    # Larger blocks amortize Metal dispatch overhead for longer tails.
+    block_samples = 16384 if device.type == "mps" else 4096
     modulus = (1 << 63) - 1
     for source_index in range(n_sources):
         for microphone_index in range(n_microphones):
@@ -202,10 +197,14 @@ def _pairwise_noise(
             ) % modulus
             generator = torch.Generator(device=device)
             generator.manual_seed(pair_seed)
-            noise[source_index, microphone_index] = torch.randn(
-                length,
-                device=device,
-                dtype=dtype,
-                generator=generator,
-            )
+            # A partial randn draw may change the last samples of a seeded
+            # prefix. Always use the same draw size, including for the tail.
+            for block in noise[source_index, microphone_index].split(block_samples):
+                samples = torch.randn(
+                    block_samples,
+                    device=device,
+                    dtype=dtype,
+                    generator=generator,
+                )
+                block.copy_(samples[: len(block)])
     return noise
